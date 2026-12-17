@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sqlagent"
+version = "0.1.0"
+description = "Ask questions about a SQLite database in plain English; Claude writes and runs read-only SQL."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Haider Malik" }]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.22",
+    "fastapi>=0.115",
+    "pydantic>=2.7",
+    "python-dotenv>=1.0",
+    "rich>=13.7",
+    "sqlglot>=30.0",
+    "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.27",
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+sqlagent = "sqlagent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+# The formatter handles line length; the seed data tables are kept on one line on purpose.
+ignore = ["E501"]
