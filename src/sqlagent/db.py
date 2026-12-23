@@ -89,7 +89,7 @@ class Database:
         ).fetchall()
         return [r[0] for r in rows]
 
-    def describe_table(self, table: str) -> TableInfo:
+    def describe_table(self, table: str, sample_rows: int = 3) -> TableInfo:
         if table not in self.list_tables():
             raise DatabaseError(f"Unknown table {table!r}. Call list_tables to see what exists.")
 
@@ -106,7 +106,7 @@ class Database:
             )
         ]
         # Safe to interpolate: the name was checked against sqlite_master above.
-        cursor = self._conn.execute(f'SELECT * FROM "{table}" LIMIT 3')
+        cursor = self._conn.execute(f'SELECT * FROM "{table}" LIMIT ?', (sample_rows,))
         sample_columns = [d[0] for d in cursor.description]
         return TableInfo(table, columns, foreign_keys, sample_columns, cursor.fetchall())
 

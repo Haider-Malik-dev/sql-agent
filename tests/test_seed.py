@@ -40,3 +40,10 @@ def test_foreign_keys_are_consistent(seeded_db: Path) -> None:
         "JOIN orders o ON o.id = oi.order_id WHERE o.status != 'delivered'",
     )
     assert returns_on_undelivered == 0
+
+
+def test_customers_have_made_up_phone_numbers(seeded_db: Path) -> None:
+    with closing(sqlite3.connect(seeded_db)) as conn:
+        phones = [r[0] for r in conn.execute("SELECT phone FROM customers")]
+    assert len(phones) == 500
+    assert all(p.startswith("+") and " 555 " in p for p in phones)

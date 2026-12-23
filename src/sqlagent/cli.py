@@ -62,11 +62,15 @@ def _build_agent(settings: Settings, db: Database, verbose: bool = True) -> SQLA
     llm = ClaudeClient(model=settings.model, effort=settings.effort, max_tokens=settings.max_tokens)
     return SQLAgent(
         llm,
-        ToolBox(db),
+        _toolbox(settings, db),
         max_steps=settings.max_steps,
         trace_path=settings.trace_path,
         on_tool_call=print_tool_call if verbose else None,
     )
+
+
+def _toolbox(settings: Settings, db: Database) -> ToolBox:
+    return ToolBox(db, sample_rows=settings.sample_rows, pii_columns=settings.pii_columns)
 
 
 def _open_db(settings: Settings) -> Database:

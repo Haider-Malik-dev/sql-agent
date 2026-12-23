@@ -4,7 +4,9 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from sqlagent.masking import DEFAULT_PII_COLUMNS, parse_column_rules
 
 DEFAULT_MODEL = "claude-opus-5-5"
 
@@ -20,6 +22,17 @@ class Settings(BaseModel):
     max_rows: int = Field(default=200, gt=0)
     query_timeout_s: float = Field(default=5.0, gt=0)
     trace_path: Path | None = Path("traces/runs.jsonl")
+    # Sample rows describe_table shows per table (0 turns them off), and the columns whose
+    # values are masked in them.
+    sample_rows: int = Field(default=3, ge=0, le=20)
+    pii_columns: tuple[str, ...] = DEFAULT_PII_COLUMNS
+
+    @field_validator("pii_columns", mode="before")
+    @classmethod
+    def _split_pii_columns(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = [part for part in value.split(",") if part.strip()]
+        return parse_column_rules(value) if isinstance(value, (list, tuple)) else value
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -30,10 +43,15 @@ class Settings(BaseModel):
             "max_steps": "SQLAGENT_MAX_STEPS",
             "max_rows": "SQLAGENT_MAX_ROWS",
             "query_timeout_s": "SQLAGENT_QUERY_TIMEOUT",
+            "sample_rows": "SQLAGENT_SAMPLE_ROWS",
         }
         values: dict[str, object] = {
             field: os.environ[name] for field, name in env_names.items() if os.environ.get(name)
         }
+        pii = os.environ.get("SQLAGENT_PII_COLUMNS")
+        if pii is not None:
+            # Set but empty means "mask nothing".
+            values["pii_columns"] = pii
         trace = os.environ.get("SQLAGENT_TRACE_FILE")
         if trace is not None:
             # Set but empty means "don't write traces".

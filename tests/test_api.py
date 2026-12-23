@@ -69,3 +69,18 @@ def test_ask_maps_llm_failures_to_502(client: TestClient) -> None:
     response = client.post("/ask", json={"question": "Anything"})
     assert response.status_code == 502
     assert "Could not reach" in response.json()["detail"]
+
+
+def test_describe_table_samples_reach_the_model_masked(client: TestClient) -> None:
+    fake = use_fake_llm(
+        [
+            tool_turn(("describe_table", {"table_name": "customers"})),
+            text_turn("Customers have names, emails and phone numbers."),
+        ]
+    )
+    response = client.post("/ask", json={"question": "What is stored about customers?"})
+
+    assert response.status_code == 200
+    tool_result = fake.calls[1]["messages"][-1]["content"][0]["content"]
+    assert "***@example.com" in tool_result
+    assert "usman.dubois1@example.com" not in tool_result

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from sqlagent.db import Database, DatabaseError
 from sqlagent.guard import UnsafeQueryError
+from sqlagent.masking import DEFAULT_PII_COLUMNS, ColumnMask, mask_value
 
 
 def _object_schema(properties: dict[str, Any]) -> dict[str, Any]:
@@ -32,8 +33,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "describe_table",
-        "description": "Show a table's columns and types, its foreign keys and three sample "
-        "rows. Call this for every table you plan to query before writing SQL against it.",
+        "description": "Show a table's columns and types, its foreign keys and, unless turned "
+        "off, a few sample rows with personal data masked. Call this for every table you plan "
+        "to query before writing SQL against it.",
         "strict": True,
         "input_schema": _object_schema(
             {"table_name": {"type": "string", "description": "Exact table name."}}
@@ -80,8 +82,16 @@ def _to_json(payload: dict[str, Any]) -> str:
 
 
 class ToolBox:
-    def __init__(self, db: Database) -> None:
+    def __init__(
+        self,
+        db: Database,
+        *,
+        sample_rows: int = 3,
+        pii_columns: tuple[str, ...] = DEFAULT_PII_COLUMNS,
+    ) -> None:
         self.db = db
+        self.sample_rows = sample_rows
+        self.mask = ColumnMask(pii_columns)
 
     def run(self, name: str, tool_input: dict[str, Any]) -> ToolOutcome:
         try:
@@ -103,15 +113,24 @@ class ToolBox:
         return ToolOutcome(_to_json({"tables": tables}), row_count=len(tables))
 
     def _describe_table(self, args: _DescribeTableInput) -> ToolOutcome:
-        info = self.db.describe_table(args.table_name)
-        payload = {
+        info = self.db.describe_table(args.table_name, self.sample_rows)
+        payload: dict[str, Any] = {
             "table": info.name,
             "columns": info.columns,
             "foreign_keys": info.foreign_keys,
-            "sample_rows": [
-                dict(zip(info.sample_columns, row, strict=True)) for row in info.sample_rows
-            ],
         }
+        if self.sample_rows:
+            masked = [c for c in info.sample_columns if self.mask.applies(info.name, c)]
+            payload["sample_rows"] = [
+                {
+                    col: mask_value(value) if col in masked else value
+                    for col, value in zip(info.sample_columns, row, strict=True)
+                }
+                for row in info.sample_rows
+            ]
+            if masked:
+                # Tell the model the stars are deliberate, not what the data looks like.
+                payload["masked_columns"] = masked
         return ToolOutcome(_to_json(payload), row_count=len(info.sample_rows))
 
     def _run_sql(self, args: _RunSqlInput) -> ToolOutcome:

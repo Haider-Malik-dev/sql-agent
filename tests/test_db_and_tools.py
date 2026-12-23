@@ -179,3 +179,60 @@ def test_toolbox_errors_are_returned_not_raised(
     assert outcome.is_error
     assert message in outcome.content
     assert outcome.sql is None
+
+
+def _describe(box: ToolBox, table: str) -> dict:
+    outcome = box.run("describe_table", {"table_name": table})
+    assert not outcome.is_error
+    return json.loads(outcome.content)
+
+
+def test_describe_table_masks_pii_columns_in_samples(db: Database) -> None:
+    described = _describe(ToolBox(db), "customers")
+    raw = db.describe_table("customers")
+    first_raw = dict(zip(raw.sample_columns, raw.sample_rows[0], strict=True))
+    first = described["sample_rows"][0]
+
+    assert described["masked_columns"] == ["email", "phone"]
+    assert first["email"] == first_raw["email"][0] + "***@example.com"
+    # Only the punctuation and the last two digits of the phone number survive.
+    assert first["phone"][-2:] == first_raw["phone"][-2:]
+    assert set(first["phone"][:-2]) <= set("+* ")
+    # Columns that aren't configured come through unchanged.
+    assert first["first_name"] == first_raw["first_name"]
+    assert first["id"] == first_raw["id"]
+
+
+def test_tables_without_pii_have_no_masked_columns_key(db: Database) -> None:
+    described = _describe(ToolBox(db), "orders")
+    assert "masked_columns" not in described
+    assert len(described["sample_rows"]) == 3
+
+
+def test_sample_rows_can_be_turned_off(db: Database) -> None:
+    box = ToolBox(db, sample_rows=0)
+    outcome = box.run("describe_table", {"table_name": "customers"})
+    described = json.loads(outcome.content)
+    assert "sample_rows" not in described and "masked_columns" not in described
+    assert outcome.row_count == 0
+    assert [c["name"] for c in described["columns"]][:4] == [
+        "id",
+        "first_name",
+        "last_name",
+        "email",
+    ]
+
+
+def test_sample_row_count_and_mask_rules_are_configurable(db: Database) -> None:
+    box = ToolBox(db, sample_rows=5, pii_columns=("*.last_name",))
+    described = _describe(box, "customers")
+    assert len(described["sample_rows"]) == 5
+    assert described["masked_columns"] == ["last_name"]
+    assert "@example.com" in described["sample_rows"][0]["email"]
+    assert "***" not in described["sample_rows"][0]["email"]
+
+
+def test_masking_does_not_apply_to_run_sql(db: Database) -> None:
+    # Documented limitation: masking covers describe_table samples, not query results.
+    outcome = ToolBox(db).run("run_sql", {"query": "SELECT email FROM customers WHERE id = 1"})
+    assert json.loads(outcome.content)["rows"] == [["usman.dubois1@example.com"]]

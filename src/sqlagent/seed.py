@@ -13,6 +13,7 @@ CREATE TABLE customers (
     first_name  TEXT NOT NULL,
     last_name   TEXT NOT NULL,
     email       TEXT NOT NULL UNIQUE,
+    phone       TEXT NOT NULL,
     country     TEXT NOT NULL,
     city        TEXT NOT NULL,
     signup_date TEXT NOT NULL
@@ -81,6 +82,15 @@ CITIES = {
 }
 # Weights skew the customer base towards a few markets, like real shops.
 COUNTRY_WEIGHTS = [30, 18, 14, 12, 10, 8, 8]
+DIALING_CODES = {
+    "United States": "1",
+    "United Kingdom": "44",
+    "Germany": "49",
+    "Pakistan": "92",
+    "Canada": "1",
+    "Spain": "34",
+    "Japan": "81",
+}
 
 CATALOG: dict[str, tuple[list[str], tuple[float, float]]] = {
     "Electronics": (["Wireless Earbuds", "USB-C Hub", "Bluetooth Speaker", "Webcam", "Power Bank", "Smart Plug"], (19, 180)),
@@ -112,8 +122,16 @@ def _order_date(rng: random.Random) -> date:
             return d
 
 
+def _phone(rng: random.Random, country: str) -> str:
+    # The 555 block is the usual made-up prefix; these are not meant to be real numbers.
+    return f"+{DIALING_CODES[country]} 555 {rng.randint(100, 999)} {rng.randint(1000, 9999)}"
+
+
 def build_rows(seed: int = 42) -> dict[str, list[tuple]]:
     rng = random.Random(seed)
+    # Phone numbers come from their own generator so adding them left every other value
+    # (and every answer computed from the main generator) unchanged.
+    phone_rng = random.Random(f"{seed}-phone")
     rows: dict[str, list[tuple]] = {name: [] for name in TABLES}
 
     countries = list(CITIES)
@@ -127,6 +145,7 @@ def build_rows(seed: int = 42) -> dict[str, list[tuple]]:
                 first,
                 last,
                 f"{first.lower()}.{last.lower()}{cid}@example.com",
+                _phone(phone_rng, country),
                 country,
                 rng.choice(CITIES[country]),
                 _random_date(rng, first_signup, last_signup).isoformat(),
@@ -148,7 +167,7 @@ def build_rows(seed: int = 42) -> dict[str, list[tuple]]:
     # A few heavy buyers and a long tail of light ones, so "top customers" has a real answer.
     customer_weights = [rng.paretovariate(1.5) for _ in rows["customers"]]
     customer_ids = [c[0] for c in rows["customers"]]
-    signup = {c[0]: date.fromisoformat(c[6]) for c in rows["customers"]}
+    signup = {c[0]: date.fromisoformat(c[-1]) for c in rows["customers"]}
     product_ids = list(product_prices)
 
     item_id = 0

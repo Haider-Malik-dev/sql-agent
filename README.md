@@ -41,7 +41,7 @@ Three tools are exposed, all with `strict: true` schemas:
 | Tool | What it returns |
 |---|---|
 | `list_tables` | table names |
-| `describe_table(table_name)` | columns and types, foreign keys, 3 sample rows |
+| `describe_table(table_name)` | columns and types, foreign keys, 3 sample rows with email and phone masked |
 | `run_sql(query)` | up to 200 rows as JSON, plus a note if the result was truncated |
 
 | Module | Responsibility |
@@ -50,6 +50,7 @@ Three tools are exposed, all with `strict: true` schemas:
 | `agent.py` | the loop, stop-reason handling, per-step trace |
 | `tools.py` | tool schemas and dispatch; tool failures become `is_error` results |
 | `db.py` | read-only SQLite connection, authorizer, size limits, row cap, query timeout |
+| `masking.py` | which sample-row columns to mask, and how |
 | `guard.py` | sqlglot-based check that a query is a single SELECT with nothing risky inside |
 | `trace.py` | Pydantic models for the run record, JSONL writer |
 | `cli.py`, `api.py` | `sqlagent` command and FastAPI app |
@@ -136,6 +137,17 @@ All settings are environment variables (see `.env.example`): `LLM_MODEL` (defaul
 (12), `SQLAGENT_MAX_ROWS` (200), `SQLAGENT_QUERY_TIMEOUT` (5 seconds) and
 `SQLAGENT_TRACE_FILE` (`traces/runs.jsonl`; empty disables it).
 
+`SQLAGENT_SAMPLE_ROWS` (3) sets how many sample rows `describe_table` returns; 0 turns
+them off. `SQLAGENT_PII_COLUMNS` (`customers.email,customers.phone`) lists the columns
+masked in those rows, as `table.column` or `*.column` for every table; set it empty to
+mask nothing. With the defaults, a sample customer comes back as:
+
+```json
+{"id": 1, "first_name": "Usman", "last_name": "Dubois", "email": "u***@example.com",
+ "phone": "+* *** *** **05", "country": "United States", "city": "Seattle",
+ "signup_date": "2024-05-16"}
+```
+
 ## The sample database
 
 `sqlagent seed` builds it from a fixed random seed with no external data or faker
@@ -150,7 +162,8 @@ dependency, so every run produces the same rows:
 | order_items | 5,641 |
 | returns | 269 |
 
-Orders span January 2024 to June 2026, with a bump in November and December. A handful
+Emails use `example.com` and phone numbers use a 555 block, so none of the personal data
+is real. Orders span January 2024 to June 2026, with a bump in November and December. A handful
 of customers buy far more than the rest, and `order_items.unit_price` drifts from
 `products.price`, so revenue questions need the right join rather than a shortcut.
 
@@ -228,6 +241,14 @@ to databases whose schema won't fit in a prompt, and because `describe_table` re
 sample rows, which tell the model things column types don't (date formats, status
 values). On a small database this costs a few extra steps per question.
 
+**Masked samples, unmasked queries.** Sample rows are there to show formats, not people,
+so `describe_table` masks the configured columns: an email keeps its first letter and
+domain, anything else keeps its punctuation and last two characters. The result lists
+the masked columns so the model doesn't take the stars for the data. That keeps personal
+data out of schema exploration, which happens on nearly every question. `run_sql` is not
+masked: a question like "how many customers use each email domain" needs the real
+values, and hiding them there would take a view or an authorizer rule per column.
+
 **Errors are data.** Bad SQL, unknown tables and guard rejections all come back as tool
 results with `is_error: true` rather than exceptions. Only failures the model can't fix
 (the API being down, auth errors) end the run.
@@ -263,6 +284,8 @@ pool, and each request gets its own connection and agent.
 - **No evaluation set yet.** The tests check the loop's mechanics with a scripted fake
   client, not answer quality. The next step is a set of questions with known-correct SQL
   results, scored on whether the agent's numbers match.
+- **Masking covers `describe_table` samples only.** `run_sql` returns whatever the query
+  selects, including the masked columns, and names are not masked unless you add them.
 - **SQLite only.** Postgres support would mean a read-only role and `statement_timeout`
   in place of `mode=ro` and the progress handler.
 - **Tool output is capped by rows, not total size.** Each value is capped at 1 MB, but 200
