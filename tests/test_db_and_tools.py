@@ -25,6 +25,64 @@ def test_connection_is_read_only_even_without_the_guard(db: Database) -> None:
         db._conn.execute("DELETE FROM orders")
 
 
+def test_attach_and_vacuum_into_are_off_at_the_connection(db: Database, tmp_path: Path) -> None:
+    # Bypass the guard. On a plain mode=ro connection, ATTACH creates the file if it is
+    # missing and VACUUM INTO writes a full copy of the database to it.
+    target = (tmp_path / "copy.db").as_posix()
+    for sql in (f"ATTACH '{target}' AS other", f"VACUUM INTO '{target}'"):
+        with pytest.raises(sqlite3.OperationalError, match="too many attached databases"):
+            db._conn.execute(sql)
+    assert not (tmp_path / "copy.db").exists()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT file FROM pragma_database_list",  # would reveal the database's path
+        "SELECT * FROM pragma_table_info('orders')",
+        "PRAGMA user_version",
+        "SELECT load_extension('evil.so')",
+        "DELETE FROM orders",
+        "INSERT INTO categories VALUES (99, 'x')",
+        "BEGIN",
+        "ATTACH 'other.db' AS other",
+    ],
+)
+def test_authorizer_refuses_non_reads_without_the_guard(db: Database, sql: str) -> None:
+    # _execute_untrusted skips the sqlglot guard, so this is SQLite's authorizer on its own.
+    with pytest.raises(DatabaseError, match="not authorized|too many attached"):
+        db._execute_untrusted(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT o.status, count(*) FROM orders o JOIN customers c ON c.id = o.customer_id "
+        "GROUP BY o.status",
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 3) "
+        "SELECT x FROM n",
+        "SELECT id, rank() OVER (ORDER BY price DESC) FROM products LIMIT 3",
+        "SELECT json_extract('{\"a\": 1}', '$.a'), strftime('%Y', '2025-03-01')",
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+    ],
+)
+def test_authorizer_allows_ordinary_reads(db: Database, sql: str) -> None:
+    assert db._execute_untrusted(sql).rows
+
+
+def test_authorizer_is_lifted_after_each_query(db: Database) -> None:
+    with pytest.raises(DatabaseError, match="not authorized"):
+        db._execute_untrusted("PRAGMA user_version")
+    # describe_table reads pragma_table_info itself, which the authorizer would refuse.
+    assert db.describe_table("orders").columns
+
+
+def test_huge_values_are_refused_instead_of_allocated(db: Database) -> None:
+    with pytest.raises(DatabaseError, match="too big"):
+        db.run_query("SELECT zeroblob(1000000000)")
+    assert db.run_query("SELECT length(zeroblob(1000))").rows == [(1000,)]
+
+
 def test_run_query_rejects_writes(db: Database) -> None:
     with pytest.raises(UnsafeQueryError):
         db.run_query("DELETE FROM orders")
@@ -106,6 +164,9 @@ def test_toolbox_run_sql_reports_truncation(db: Database) -> None:
     [
         ("run_sql", {"query": "DROP TABLE orders"}, "Only SELECT"),
         ("run_sql", {"query": "SELECT nope FROM orders"}, "no such column"),
+        # Used to escape the guard as a sqlglot TokenError and crash the agent loop.
+        ("run_sql", {"query": "SELECT 'unterminated"}, "Could not parse"),
+        ("run_sql", {"query": "SELECT load_extension('evil.so')"}, "not allowed"),
         ("run_sql", {"sql": "SELECT 1"}, "Invalid input"),
         ("describe_table", {"table_name": "users"}, "Unknown table"),
         ("drop_everything", {}, "Unknown tool"),

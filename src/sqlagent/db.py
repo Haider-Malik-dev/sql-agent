@@ -8,7 +8,30 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sqlagent.guard import check_select_only
+from sqlagent.guard import FORBIDDEN_FUNCTIONS, check_select_only
+
+# Largest string or blob SQLite will build or return. Stops zeroblob(1e9) and friends from
+# allocating gigabytes in a single step, which the timeout can't interrupt.
+MAX_VALUE_BYTES = 1_000_000
+
+# What model-written SQL may do once SQLite has compiled it: read tables and call functions.
+_ALLOWED_ACTIONS = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_RECURSIVE})
+
+
+def _authorize(action: int, arg1: str | None, arg2: str | None, *_: object) -> int:
+    """SQLite authorizer for untrusted queries: deny anything that isn't a plain read.
+
+    SQLite calls this while compiling a statement, so it sees what SQLite actually parsed,
+    not what sqlglot thought the text meant. Denials include PRAGMA (and pragma_* table
+    functions), ATTACH, DETACH, transactions and every kind of write.
+    """
+    if action in _ALLOWED_ACTIONS:
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_FUNCTION:
+        # For SQLITE_FUNCTION, arg2 is the function name.
+        name = (arg2 or "").lower()
+        return sqlite3.SQLITE_DENY if name in FORBIDDEN_FUNCTIONS else sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
 
 
 class DatabaseError(Exception):
@@ -44,6 +67,11 @@ class Database:
         self.timeout_s = timeout_s
         # mode=ro makes SQLite itself refuse writes, whatever the SQL guard lets through.
         self._conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        # mode=ro doesn't cover ATTACH (which creates the file if it is missing) or
+        # VACUUM INTO (which writes a full copy of the database anywhere). Both need an
+        # attached-database slot, so allowing zero turns them off at the connection.
+        self._conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
 
     def close(self) -> None:
         self._conn.close()
@@ -84,10 +112,15 @@ class Database:
 
     def run_query(self, sql: str) -> QueryResult:
         check_select_only(sql)
+        return self._execute_untrusted(sql)
 
+    def _execute_untrusted(self, sql: str) -> QueryResult:
+        """Run SQL under the authorizer, timeout and row cap. Callers check it first."""
         deadline = time.monotonic() + self.timeout_s
         # SQLite calls this every N VM instructions; a non-zero return aborts the query.
         self._conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
+        # Only for this query: describe_table's own pragma_table_info calls need PRAGMA.
+        self._conn.set_authorizer(_authorize)
         try:
             cursor = self._conn.execute(sql)
             rows = cursor.fetchmany(self.max_rows + 1)
@@ -97,10 +130,16 @@ class Database:
                     f"Query cancelled after {self.timeout_s:g}s. "
                     "Narrow it down with filters or aggregate earlier."
                 ) from e
+            if "not authorized" in str(e):
+                raise DatabaseError(
+                    "SQLite refused the query (not authorized): only reads from tables "
+                    "and ordinary functions are allowed."
+                ) from e
             raise DatabaseError(str(e)) from e
         except sqlite3.Error as e:
             raise DatabaseError(str(e)) from e
         finally:
+            self._conn.set_authorizer(None)
             self._conn.set_progress_handler(None, 0)
 
         columns = [d[0] for d in cursor.description or []]

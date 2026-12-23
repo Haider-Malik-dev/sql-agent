@@ -25,7 +25,7 @@ flowchart TD
     M -->|stop_reason = tool_use| T[run every tool_use block]
     T --> G{"run_sql?"}
     G -->|yes| S[sqlglot guard: one SELECT only]
-    S --> D[(SQLite, mode=ro,<br/>row cap + timeout)]
+    S --> D[(SQLite, mode=ro,<br/>authorizer, limits, timeout)]
     G -->|no| D
     D -->|rows or is_error| R[all tool_results in one user message]
     R --> H
@@ -49,8 +49,8 @@ Three tools are exposed, all with `strict: true` schemas:
 | `llm.py` | the only code that calls the Anthropic SDK; maps SDK exceptions to one `LLMError` |
 | `agent.py` | the loop, stop-reason handling, per-step trace |
 | `tools.py` | tool schemas and dispatch; tool failures become `is_error` results |
-| `db.py` | read-only SQLite connection, row cap, query timeout |
-| `guard.py` | sqlglot-based check that a query is a single SELECT |
+| `db.py` | read-only SQLite connection, authorizer, size limits, row cap, query timeout |
+| `guard.py` | sqlglot-based check that a query is a single SELECT with nothing risky inside |
 | `trace.py` | Pydantic models for the run record, JSONL writer |
 | `cli.py`, `api.py` | `sqlagent` command and FastAPI app |
 | `seed.py` | deterministic sample database |
@@ -158,15 +158,47 @@ of customers buy far more than the rest, and `order_items.unit_price` drifts fro
 
 The model writes the SQL, so every query is treated as untrusted:
 
-1. **Read-only connection.** The database is opened with `file:...?mode=ro`. SQLite
-   itself rejects writes, whatever the query says.
+1. **Read-only connection.** The database is opened with `file:...?mode=ro`, so SQLite
+   rejects writes to it whatever the query says. Read-only mode has two gaps: `ATTACH`
+   still creates the file it names if it is missing, and `VACUUM INTO` writes a full
+   copy of the database to any path SQLite can open. Both need an attached-database
+   slot, so the connection allows zero.
 2. **Statement guard.** `sqlglot` parses the query; anything other than exactly one
    `SELECT` (CTEs and `UNION` allowed) is rejected before it reaches SQLite. That covers
-   `INSERT`/`UPDATE`/`DELETE`/`DROP`, `ATTACH`, `PRAGMA` and stacked statements.
-3. **Row cap.** At most 200 rows go back to the model, with an explicit note when the
-   result was cut, so it aggregates in SQL instead of paging through raw rows.
-4. **Timeout.** A SQLite progress handler aborts any query that runs past 5 seconds.
-5. **Step cap.** The loop stops after 12 model calls per question.
+   `INSERT`/`UPDATE`/`DELETE`/`DROP`, `ATTACH`, `PRAGMA` and stacked statements. It also
+   refuses `load_extension` and the file functions, `pragma_*` table functions
+   (`pragma_database_list` would reveal the database's path on disk), queries over
+   20,000 characters, and statement keywords that sqlglot ended up reading as names.
+3. **Authorizer.** While a model query runs, a SQLite authorizer callback allows only
+   table reads and function calls, minus the functions the guard refuses. SQLite calls
+   it with what it actually compiled, so it still holds if sqlglot and SQLite ever
+   disagree about what a query means.
+4. **Size limits.** At most 200 rows go back to the model, with an explicit note when
+   the result was cut, so it aggregates in SQL instead of paging through raw rows. No
+   string or blob may exceed 1 MB, so `zeroblob(1000000000)` fails instead of allocating
+   a gigabyte in one step that the timeout can't interrupt.
+5. **Timeout.** A SQLite progress handler aborts any query that runs past 5 seconds.
+6. **Step cap.** The loop stops after 12 model calls per question.
+
+What each kind of input runs into. Every row is a test in `tests/test_guard.py` or
+`tests/test_db_and_tools.py`; the connection-level layers are also tested with the guard
+bypassed.
+
+| Input | Example | Stopped by |
+|---|---|---|
+| Writes and schema changes | `DELETE FROM orders` | guard, read-only connection, authorizer |
+| A write hidden in a CTE | `WITH x AS (DELETE FROM orders RETURNING *) SELECT * FROM x` | guard (it checks every node, not just the root) |
+| A second statement behind a comment | `SELECT 1 /* ; */ ; DELETE FROM orders` | guard; `sqlite3` also runs one statement per call |
+| `ATTACH`, `VACUUM INTO` | `VACUUM INTO '/tmp/copy.db'` | guard, attached-database limit of 0, authorizer |
+| `ATTACH` inside an expression | `SELECT (ATTACH 'x.db' AS x)` | guard (not valid SQL, so it fails to parse) |
+| `PRAGMA`, including in subqueries | `SELECT file FROM pragma_database_list` | guard, authorizer |
+| Extension loading, file functions | `SELECT load_extension('x.so')` | guard, authorizer; `sqlite3` also leaves extension loading off |
+| A keyword the parser reads as a name | `SELECT 1 --` + newline + `DELETE FROM orders` | guard |
+| Text that can't be parsed | `SELECT 'unterminated`, 3,000 nested brackets | guard (returned as an error, not a crash) |
+| Very long queries | a 50,000-value `IN (...)` list | guard (20,000-character limit) |
+| Huge values | `SELECT zeroblob(1000000000)` | 1 MB value limit |
+| Runaway queries | an unbounded recursive CTE | 5-second timeout |
+| Large results | `SELECT * FROM order_items` | 200-row cap |
 
 Rejected or failed queries go back to Claude as `is_error` tool results, so a blocked
 query is something the model can correct, not a crash.
@@ -183,11 +215,12 @@ free (streaming, retries around tools, compaction) would have to be added by han
 **Read-only at the connection level, not only in the prompt.** The system prompt says the
 database is read-only, but a prompt is a request, not a guarantee: the model can make a
 mistake, and data inside the database (a product name, a review) can contain text that
-tries to steer it. `mode=ro` makes writes impossible regardless of what the model
-produces. The sqlglot guard sits in front of it for two reasons: it gives the model a
-clear error message to recover from, and it blocks statements that aren't writes but
-are still out of scope, like `ATTACH` and `PRAGMA`. Neither layer depends on the other
-being correct.
+tries to steer it. `mode=ro` makes writes to the database impossible regardless of what
+the model produces, and the authorizer and the attached-database limit cover what
+`mode=ro` leaves open. The sqlglot guard sits in front of them because it can explain
+itself: the model gets "The function load_extension() is not allowed" rather than
+SQLite's bare "not authorized", which gives it something to correct. Each layer is tested
+with the others out of the way, so none of them depends on another being correct.
 
 **Schema discovery through tools.** The schema could go straight into the system prompt,
 which for six tables would be cheaper and faster. Tools were chosen because they scale
@@ -232,8 +265,9 @@ pool, and each request gets its own connection and agent.
   results, scored on whether the agent's numbers match.
 - **SQLite only.** Postgres support would mean a read-only role and `statement_timeout`
   in place of `mode=ro` and the progress handler.
-- **Tool output is capped by rows, not size.** A wide table with long text columns could
-  still send a large payload to the model.
+- **Tool output is capped by rows, not total size.** Each value is capped at 1 MB, but 200
+  rows of long text could still send a large payload to the model. The same cap means a
+  database with values over 1 MB can't return them at all.
 - **Chat history grows without bound.** Long `chat` sessions would need compaction or
   trimming of old tool results.
 - **No streaming.** The CLI shows tool calls as they happen but the final answer arrives
