@@ -51,6 +51,7 @@ Three tools are exposed, all with `strict: true` schemas:
 | `tools.py` | tool schemas and dispatch; tool failures become `is_error` results |
 | `db.py` | read-only SQLite connection, authorizer, size limits, row cap, query timeout |
 | `masking.py` | which sample-row columns to mask, and how |
+| `evals.py` | question sets, result-set comparison, the eval runner |
 | `guard.py` | sqlglot-based check that a query is a single SELECT with nothing risky inside |
 | `trace.py` | Pydantic models for the run record, JSONL writer |
 | `cli.py`, `api.py` | `sqlagent` command and FastAPI app |
@@ -80,6 +81,7 @@ sqlagent ask "Monthly revenue for 2024" --json > run.json   # full result, trace
 sqlagent chat                                                # follow-up questions keep context
 sqlagent --db path/to/other.db ask "How many rows are in each table?"
 sqlagent --max-steps 6 ask "..."
+sqlagent eval                                                # score 20 questions, see below
 ```
 
 Each tool call is printed as it happens, then the answer, the SQL and a usage summary.
@@ -166,6 +168,62 @@ Emails use `example.com` and phone numbers use a 555 block, so none of the perso
 is real. Orders span January 2024 to June 2026, with a bump in November and December. A handful
 of customers buy far more than the rest, and `order_items.unit_price` drifts from
 `products.price`, so revenue questions need the right join rather than a shortcut.
+
+## Evaluation
+
+`sqlagent eval` runs the agent over 20 questions about the sample database and scores
+each answer by its result set, not its wording:
+
+```bash
+sqlagent eval                                     # all 20 questions
+sqlagent eval --only revenue_2025,busiest_month   # a subset, by id
+sqlagent eval --out eval.json --min-accuracy 0.8  # JSON report; exit 1 below 80%
+sqlagent eval --questions my_set.toml             # your own questions
+```
+
+The questions are in [`shop_questions.toml`](src/sqlagent/shop_questions.toml), each
+with a reference query, and range from counting customers to average order value and
+top-5 spenders. Before any model call, the harness runs every reference query to get the
+expected rows. Then, for each question, it starts a fresh agent, takes the last query the
+agent ran successfully, runs it again with a 10,000-row cap and compares the results:
+
+- Each expected column has to match a different column of the agent's result, row for
+  row. Extra columns, column names and column order don't matter.
+- Rows are compared as a multiset unless the question asks for an order
+  (`ordered = true`, used once, for "from most to fewest").
+- Numbers are rounded to 2 decimal places, numeric text counts as a number, and text is
+  compared without regard to case.
+- A run that ends without an answer (step cap, refusal, error), or answers without
+  running any SQL, counts as wrong.
+
+Where a question depends on a definition, it states one ("revenue is quantity times unit
+price, excluding cancelled orders"), so a miss means a wrong query rather than another
+reasonable reading. The tests check that no top-N question has a tie at its cut-off.
+
+Each question prints one line as it finishes, with a reason under any failure, followed
+by the totals. The shape (illustrative, not captured output):
+
+```
+ 1/20 customer_count               pass  <n> steps  <n> in / <n> out  <t>s
+ ...
+11/20 revenue_2025                 fail  <n> steps  <n> in / <n> out  <t>s
+       no column matches expected column 1: expected values like [...], got first row (...)
+ ...
+accuracy  <correct>/20 (<pct>)
+steps     <mean> per question on average
+tokens    <n> input / <n> output (<n> cached)
+model     claude-opus-5-5
+```
+
+`--out` writes the same data as JSON, including the query that was scored for each
+question. If the first call for a question gets nothing back from the model (a bad key,
+no network), the eval stops there instead of sending the remaining questions.
+
+**No real-model results are published yet.** Running the eval needs an API key, and no
+accuracy figure in this repository comes from a model. The harness is tested with a
+scripted fake model (`ScriptedSQLModel` in `tests/fakes.py`): answering every question
+with its reference query scores 20/20, and wrong, misordered, blocked and missing
+queries are scored as failures with the expected reason.
 
 ## Safety
 
@@ -281,13 +339,17 @@ pool, and each request gets its own connection and agent.
 
 ## Limitations and next steps
 
-- **No evaluation set yet.** The tests check the loop's mechanics with a scripted fake
-  client, not answer quality. The next step is a set of questions with known-correct SQL
-  results, scored on whether the agent's numbers match.
+- **No real-model eval numbers yet.** The eval harness exists and is tested, but it has
+  not been run against the API for this repository.
+- **The eval scores the last query, not the answer text.** An agent that runs the right
+  query and then misquotes a number in its prose still passes. An answer built from two
+  queries is judged on the second, and a final query that returns the whole ranking
+  when the question asked for the top one fails. Twenty questions on one synthetic
+  database is also a small sample.
 - **Masking covers `describe_table` samples only.** `run_sql` returns whatever the query
   selects, including the masked columns, and names are not masked unless you add them.
 - **SQLite only.** Postgres support would mean a read-only role and `statement_timeout`
-  in place of `mode=ro` and the progress handler.
+  in place of `mode=ro`, the authorizer and the progress handler.
 - **Tool output is capped by rows, not total size.** Each value is capped at 1 MB, but 200
   rows of long text could still send a large payload to the model. The same cap means a
   database with values over 1 MB can't return them at all.
@@ -309,7 +371,9 @@ ruff format --check .
 The tests never call the API: `tests/fakes.py` replays scripted responses built from the
 SDK's own response models, which lets the loop be tested through tool calls, a failing
 query, its correction and a final answer, as well as the step cap, refusals,
-`pause_turn` and API errors.
+`pause_turn` and API errors. The eval tests use `ScriptedSQLModel` from the same file,
+which answers each question with a chosen query, so the scoring is checked end to end
+through the real agent loop.
 
 ## License
 

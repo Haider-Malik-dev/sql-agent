@@ -61,3 +61,25 @@ class FakeAnthropic:
         if isinstance(item, Exception):
             raise item
         return item
+
+
+class ScriptedSQLModel:
+    """Fake client for eval runs: answers each question with one scripted query.
+
+    `answers` maps question text to the SQL the "model" runs for it, or to None to answer
+    without running any SQL. Each question costs two calls: run_sql, then a text answer.
+    """
+
+    def __init__(self, answers: dict[str, str | None]) -> None:
+        self.answers = answers
+        self.calls: list[dict[str, Any]] = []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs: Any) -> BetaMessage:
+        messages = kwargs["messages"]
+        self.calls.append({**kwargs, "messages": list(messages)})
+        question = messages[0]["content"]
+        sql = self.answers[question]
+        if len(messages) == 1 and sql is not None:
+            return tool_turn(("run_sql", {"query": sql}))
+        return text_turn(f"Scripted answer to: {question}")

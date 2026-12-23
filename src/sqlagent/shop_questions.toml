@@ -1,0 +1,205 @@
+# Evaluation set for the sample database built by `sqlagent seed` (seed 42).
+#
+# Each question has a reference query; `sqlagent eval` runs it to get the expected result
+# and compares that with the result of the last query the agent ran. Extra columns in the
+# agent's result are fine, column order and names are ignored, numbers are compared to
+# 2 decimal places, and row order only counts when `ordered = true`.
+#
+# Where a question needs a definition (what counts as revenue, which orders count), the
+# question states it, so a miss means the agent got it wrong rather than chose differently.
+
+[[question]]
+id = "customer_count"
+question = "How many customers are there?"
+sql = "SELECT COUNT(*) FROM customers"
+
+[[question]]
+id = "customers_by_country"
+question = "How many customers are there in each country?"
+sql = "SELECT country, COUNT(*) FROM customers GROUP BY country"
+
+[[question]]
+id = "active_products_by_category"
+question = "How many active products does each category have?"
+sql = '''
+SELECT c.name, COUNT(*)
+FROM products p
+JOIN categories c ON c.id = p.category_id
+WHERE p.is_active = 1
+GROUP BY c.id
+'''
+
+[[question]]
+id = "orders_by_status"
+question = "How many orders are there with each status?"
+sql = "SELECT status, COUNT(*) FROM orders GROUP BY status"
+
+[[question]]
+id = "holiday_orders_2025"
+question = "How many orders were placed in November and December 2025 combined?"
+sql = "SELECT COUNT(*) FROM orders WHERE order_date >= '2025-11-01' AND order_date < '2026-01-01'"
+
+[[question]]
+id = "monthly_orders_2024"
+question = "How many orders were placed in each month of 2024? Give each month as YYYY-MM."
+sql = '''
+SELECT strftime('%Y-%m', order_date) AS month, COUNT(*)
+FROM orders
+WHERE order_date >= '2024-01-01' AND order_date < '2025-01-01'
+GROUP BY month
+'''
+
+[[question]]
+id = "busiest_month"
+question = "Which calendar month, as YYYY-MM, had the most orders?"
+sql = '''
+SELECT strftime('%Y-%m', order_date) AS month
+FROM orders
+GROUP BY month
+ORDER BY COUNT(*) DESC
+LIMIT 1
+'''
+
+[[question]]
+id = "returns_by_reason"
+question = "How many returns were there for each return reason?"
+sql = "SELECT reason, COUNT(*) FROM returns GROUP BY reason"
+
+[[question]]
+id = "customers_without_orders"
+question = "How many customers have never placed an order?"
+sql = "SELECT COUNT(*) FROM customers WHERE id NOT IN (SELECT customer_id FROM orders)"
+
+[[question]]
+id = "cancelled_share"
+question = "What percentage of all orders were cancelled? Give it as a number between 0 and 100."
+sql = "SELECT 100.0 * SUM(status = 'cancelled') / COUNT(*) FROM orders"
+
+[[question]]
+id = "revenue_2025"
+question = "What was total revenue in 2025? Revenue is quantity times unit price, excluding cancelled orders."
+sql = '''
+SELECT SUM(oi.quantity * oi.unit_price)
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.order_date >= '2025-01-01' AND o.order_date < '2026-01-01'
+  AND o.status != 'cancelled'
+'''
+
+[[question]]
+id = "revenue_by_year"
+question = "What was revenue in each year? Revenue is quantity times unit price, excluding cancelled orders."
+sql = '''
+SELECT strftime('%Y', o.order_date) AS year, SUM(oi.quantity * oi.unit_price)
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status != 'cancelled'
+GROUP BY year
+'''
+
+[[question]]
+id = "revenue_by_category_2025"
+question = "What was revenue by product category in 2025? Revenue is quantity times unit price, excluding cancelled orders."
+sql = '''
+SELECT c.name, SUM(oi.quantity * oi.unit_price)
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+JOIN products p ON p.id = oi.product_id
+JOIN categories c ON c.id = p.category_id
+WHERE o.order_date >= '2025-01-01' AND o.order_date < '2026-01-01'
+  AND o.status != 'cancelled'
+GROUP BY c.id
+'''
+
+[[question]]
+id = "top_customers_2025"
+question = "Which 5 customers spent the most in 2025? Give their customer ids and how much each spent. Spend is quantity times unit price, excluding cancelled orders."
+sql = '''
+SELECT o.customer_id, SUM(oi.quantity * oi.unit_price) AS spent
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.order_date >= '2025-01-01' AND o.order_date < '2026-01-01'
+  AND o.status != 'cancelled'
+GROUP BY o.customer_id
+ORDER BY spent DESC
+LIMIT 5
+'''
+
+[[question]]
+id = "top_country_by_revenue"
+question = "Which customer country generated the most revenue? Revenue is quantity times unit price, excluding cancelled orders."
+sql = '''
+SELECT cu.country
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+JOIN customers cu ON cu.id = o.customer_id
+WHERE o.status != 'cancelled'
+GROUP BY cu.country
+ORDER BY SUM(oi.quantity * oi.unit_price) DESC
+LIMIT 1
+'''
+
+[[question]]
+id = "best_selling_product"
+question = "Which product sold the most units, counting only orders that were not cancelled?"
+sql = '''
+SELECT p.name
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN products p ON p.id = oi.product_id
+WHERE o.status != 'cancelled'
+GROUP BY p.id
+ORDER BY SUM(oi.quantity) DESC
+LIMIT 1
+'''
+
+[[question]]
+id = "top_return_categories"
+question = "List the 3 product categories with the most returns, from most to fewest."
+ordered = true
+sql = '''
+SELECT c.name
+FROM returns r
+JOIN order_items oi ON oi.id = r.order_item_id
+JOIN products p ON p.id = oi.product_id
+JOIN categories c ON c.id = p.category_id
+GROUP BY c.id
+ORDER BY COUNT(*) DESC
+LIMIT 3
+'''
+
+[[question]]
+id = "largest_refund"
+question = "Which product had the largest single refund, and how much was it?"
+sql = '''
+SELECT p.name, r.refund_amount
+FROM returns r
+JOIN order_items oi ON oi.id = r.order_item_id
+JOIN products p ON p.id = oi.product_id
+ORDER BY r.refund_amount DESC
+LIMIT 1
+'''
+
+[[question]]
+id = "average_order_value_2025"
+question = "What was the average order value in 2025? An order's value is the sum of quantity times unit price over its items; exclude cancelled orders."
+sql = '''
+SELECT AVG(order_value)
+FROM (
+    SELECT SUM(oi.quantity * oi.unit_price) AS order_value
+    FROM orders o
+    JOIN order_items oi ON oi.order_id = o.id
+    WHERE o.order_date >= '2025-01-01' AND o.order_date < '2026-01-01'
+      AND o.status != 'cancelled'
+    GROUP BY o.id
+)
+'''
+
+[[question]]
+id = "list_price_gap"
+question = "On average, how much lower is the unit price paid on an order item than the product's list price? Average over order items, ignoring quantity."
+sql = '''
+SELECT AVG(p.price - oi.unit_price)
+FROM order_items oi
+JOIN products p ON p.id = oi.product_id
+'''

@@ -14,12 +14,16 @@ from rich.table import Table
 from sqlagent.agent import SQLAgent
 from sqlagent.config import Settings
 from sqlagent.db import Database, DatabaseError
+from sqlagent.evals import EvalAborted, EvalSetError, QuestionResult, load_questions, run_eval
 from sqlagent.llm import ClaudeClient, LLMError
 from sqlagent.seed import seed_database
 from sqlagent.tools import ToolBox
 from sqlagent.trace import RunResult, ToolCallTrace
 
 console = Console()
+
+# Row cap for scoring eval answers: far above the agent's own cap, so results compare whole.
+EVAL_MAX_ROWS = 10_000
 
 
 def _one_line(text: str, width: int = 60) -> str:
@@ -58,8 +62,16 @@ def print_result(result: RunResult) -> None:
     )
 
 
-def _build_agent(settings: Settings, db: Database, verbose: bool = True) -> SQLAgent:
-    llm = ClaudeClient(model=settings.model, effort=settings.effort, max_tokens=settings.max_tokens)
+def _build_llm(settings: Settings) -> ClaudeClient:
+    return ClaudeClient(
+        model=settings.model, effort=settings.effort, max_tokens=settings.max_tokens
+    )
+
+
+def _build_agent(
+    settings: Settings, db: Database, verbose: bool = True, llm: ClaudeClient | None = None
+) -> SQLAgent:
+    llm = llm or _build_llm(settings)
     return SQLAgent(
         llm,
         _toolbox(settings, db),
@@ -118,6 +130,79 @@ def cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def print_eval_result(index: int, total: int, result: QuestionResult) -> None:
+    verdict = "[green]pass[/green]" if result.correct else "[red]fail[/red]"
+    console.print(
+        f"[cyan]{index:>2}/{total}[/cyan] {result.id:<28} {verdict}  "
+        f"{result.steps} steps  {result.input_tokens:,} in / {result.output_tokens:,} out  "
+        f"[dim]{result.duration_ms / 1000:.1f}s[/dim]"
+    )
+    if result.reason:
+        console.print(f"       [dim]{_one_line(result.reason, 90)}[/dim]")
+
+
+def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
+    try:
+        questions = load_questions(args.questions)
+    except EvalSetError as e:
+        console.print(f"[red]{e}[/red]")
+        return 2
+    if args.only:
+        wanted = {name.strip() for name in args.only.split(",") if name.strip()}
+        unknown = wanted - {q.id for q in questions}
+        if unknown:
+            console.print(f"[red]Unknown question ids: {', '.join(sorted(unknown))}[/red]")
+            return 2
+        questions = [q for q in questions if q.id in wanted]
+
+    # Fails here, before any question runs, if there are no credentials.
+    llm = _build_llm(settings)
+    with (
+        _open_db(settings) as agent_db,
+        Database(settings.db_path, EVAL_MAX_ROWS, settings.query_timeout_s) as score_db,
+    ):
+        done = 0
+
+        def report(result: QuestionResult) -> None:
+            nonlocal done
+            done += 1
+            print_eval_result(done, len(questions), result)
+
+        try:
+            summary = run_eval(
+                questions,
+                lambda: _build_agent(settings, agent_db, verbose=False, llm=llm),
+                score_db,
+                on_result=report,
+            )
+        except (EvalSetError, EvalAborted) as e:
+            console.print(f"[red]{e}[/red]")
+            return 2
+
+    console.print(f"accuracy  {summary.correct}/{summary.total} ({summary.accuracy:.1%})")
+    console.print(f"steps     {summary.mean_steps:.1f} per question on average")
+    console.print(
+        f"tokens    {summary.input_tokens:,} input / {summary.output_tokens:,} output "
+        f"({summary.cache_read_input_tokens:,} cached)"
+    )
+    console.print(f"model     {summary.model}")
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(summary.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        console.print(f"[dim]wrote {args.out}[/dim]")
+    if args.min_accuracy is not None and summary.accuracy < args.min_accuracy:
+        console.print(f"[red]accuracy below --min-accuracy {args.min_accuracy:.0%}[/red]")
+        return 1
+    return 0
+
+
+def _fraction(text: str) -> float:
+    value = float(text)
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError(f"{text} is not between 0 and 1 (use 0.8 for 80%)")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sqlagent", description="Ask questions about a SQLite database in plain English."
@@ -137,6 +222,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     chat = sub.add_parser("chat", help="interactive session with follow-up questions")
     chat.set_defaults(func=cmd_chat)
+
+    ev = sub.add_parser("eval", help="score the agent on a question set (calls the API)")
+    ev.add_argument(
+        "--questions", type=Path, help="TOML question set (default: the built-in shop set)"
+    )
+    ev.add_argument("--only", help="comma-separated question ids to run")
+    ev.add_argument("--out", type=Path, help="write the full report as JSON")
+    ev.add_argument(
+        "--min-accuracy", type=_fraction, help="exit 1 if accuracy is below this (0 to 1)"
+    )
+    ev.set_defaults(func=cmd_eval)
     return parser
 
 
