@@ -249,6 +249,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
+    # A redirected stdout on Windows uses a legacy code page that can't hold every character
+    # an answer may contain, and the JSON output should be UTF-8 anyway.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
     try:
         settings = Settings.from_env()

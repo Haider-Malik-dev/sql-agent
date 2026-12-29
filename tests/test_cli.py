@@ -1,4 +1,7 @@
+import io
+import json
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -43,3 +46,20 @@ def test_ask_prints_square_brackets_as_they_are(
     assert "run_sql SELECT [full path] FROM files" in printed
     assert "no such column: /a" in printed
     assert "One [full path] value starts with [/a]." in printed
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_redirected_output_is_utf8(
+    monkeypatch: pytest.MonkeyPatch, db_path: Path, flags: list[str]
+) -> None:
+    # On Windows, `sqlagent ask ... --json > run.json` gives Python a cp1252 stdout, which
+    # can't encode an arrow. The run used to crash after the model had already answered.
+    answer = "Revenue went from 5 → 7 million."
+    use_fake_llm(monkeypatch, [text_turn(answer)])
+    written = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(written, encoding="cp1252"))
+
+    assert cli.main(["--db", str(db_path), "ask", *flags, "How did revenue change?"]) == 0
+    sys.stdout.flush()
+    printed = written.getvalue().decode("utf-8")
+    assert answer in (json.loads(printed)["answer"] if flags else printed)
