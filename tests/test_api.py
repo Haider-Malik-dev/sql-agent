@@ -40,6 +40,15 @@ def test_health_without_database_is_503(client: TestClient, tmp_path: Path) -> N
     assert response.json()["status"] == "unavailable"
 
 
+def test_health_with_a_file_that_is_not_a_database_is_503(
+    client: TestClient, tmp_path: Path
+) -> None:
+    path = tmp_path / "shop.db"
+    path.write_text("not a database, " * 100, encoding="utf-8")
+    app.dependency_overrides[get_settings] = lambda: Settings(db_path=path)
+    assert client.get("/health").status_code == 503
+
+
 def test_ask_returns_answer_sql_and_trace(client: TestClient) -> None:
     use_fake_llm(
         [

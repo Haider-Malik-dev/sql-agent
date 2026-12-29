@@ -131,6 +131,11 @@ class ToolBox:
             if masked:
                 # Tell the model the stars are deliberate, not what the data looks like.
                 payload["masked_columns"] = masked
+            if info.samples_unreadable:
+                payload["note"] = (
+                    "The sample rows could not be read: they hold a value over 1 MB or text "
+                    "that is not UTF-8. Select only the columns you need."
+                )
         return ToolOutcome(_to_json(payload), row_count=len(info.sample_rows))
 
     def _run_sql(self, args: _RunSqlInput) -> ToolOutcome:

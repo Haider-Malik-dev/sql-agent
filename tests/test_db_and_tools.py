@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,15 @@ SLOW_QUERY = (
 def test_missing_database_has_helpful_error(tmp_path: Path) -> None:
     with pytest.raises(DatabaseError, match="sqlagent seed"):
         Database(tmp_path / "nope.db")
+
+
+def test_path_that_is_not_a_database_has_helpful_error(tmp_path: Path) -> None:
+    # Both used to escape as sqlite3 errors, the first one only after a model call.
+    notes = tmp_path / "notes.txt"
+    notes.write_text("just some notes " * 100, encoding="utf-8")
+    for path in (notes, tmp_path):
+        with pytest.raises(DatabaseError, match="Could not open"):
+            Database(path)
 
 
 def test_connection_is_read_only_even_without_the_guard(db: Database) -> None:
@@ -207,6 +217,25 @@ def test_tables_without_pii_have_no_masked_columns_key(db: Database) -> None:
     described = _describe(ToolBox(db), "orders")
     assert "masked_columns" not in described
     assert len(described["sample_rows"]) == 3
+
+
+@pytest.mark.parametrize("value", ["zeroblob(2000000)", "CAST(x'636166e9' AS TEXT)"])
+def test_describe_table_still_returns_columns_when_a_sample_cannot_be_read(
+    tmp_path: Path, value: str
+) -> None:
+    # A value over the size limit, or text that isn't UTF-8, used to crash the whole run.
+    path = tmp_path / "photos.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE photos (id INTEGER PRIMARY KEY, data)")
+        conn.execute(f"INSERT INTO photos VALUES (1, {value})")
+        conn.commit()
+    with Database(path) as db:
+        described = _describe(ToolBox(db), "photos")
+    assert [c["name"] for c in described["columns"]] == ["id", "data"]
+    assert described["sample_rows"] == []
+    assert "could not be read" in described["note"]
+    # SQLite's own message quotes the bad text, which would get past the PII mask.
+    assert "caf" not in json.dumps(described)
 
 
 def test_sample_rows_can_be_turned_off(db: Database) -> None:

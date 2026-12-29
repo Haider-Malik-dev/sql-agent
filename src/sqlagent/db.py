@@ -56,6 +56,7 @@ class TableInfo:
     foreign_keys: list[dict[str, str]]
     sample_columns: list[str]
     sample_rows: list[tuple[Any, ...]]
+    samples_unreadable: bool = False
 
 
 class Database:
@@ -66,7 +67,16 @@ class Database:
         self.max_rows = max_rows
         self.timeout_s = timeout_s
         # mode=ro makes SQLite itself refuse writes, whatever the SQL guard lets through.
-        self._conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            self._conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        except sqlite3.Error as e:
+            raise DatabaseError(f"Could not open {path}: {e}") from e
+        try:
+            # Connecting doesn't read the file, so a file of some other kind fails here.
+            self.list_tables()
+        except sqlite3.Error as e:
+            self.close()
+            raise DatabaseError(f"Could not open {path}: {e}") from e
         # mode=ro doesn't cover ATTACH (which creates the file if it is missing) or
         # VACUUM INTO (which writes a full copy of the database anywhere). Both need an
         # attached-database slot, so allowing zero turns them off at the connection.
@@ -106,9 +116,16 @@ class Database:
             )
         ]
         # Safe to interpolate: the name was checked against sqlite_master above.
-        cursor = self._conn.execute(f'SELECT * FROM "{table}" LIMIT ?', (sample_rows,))
+        try:
+            cursor = self._conn.execute(f'SELECT * FROM "{table}" LIMIT ?', (sample_rows,))
+            samples = cursor.fetchall()
+        except sqlite3.Error:
+            # A value over the size limit, or text that isn't UTF-8. The columns are still
+            # enough to write a query with. SQLite's message is dropped because it quotes
+            # the text it couldn't decode, which may come from a column that is masked.
+            return TableInfo(table, columns, foreign_keys, [], [], samples_unreadable=True)
         sample_columns = [d[0] for d in cursor.description]
-        return TableInfo(table, columns, foreign_keys, sample_columns, cursor.fetchall())
+        return TableInfo(table, columns, foreign_keys, sample_columns, samples)
 
     def run_query(self, sql: str) -> QueryResult:
         check_select_only(sql)
