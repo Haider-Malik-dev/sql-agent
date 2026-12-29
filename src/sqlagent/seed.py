@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import sqlite3
+from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -208,12 +209,31 @@ def build_rows(seed: int = 42) -> dict[str, list[tuple]]:
     return rows
 
 
-def seed_database(path: Path, seed: int = 42) -> dict[str, int]:
+def _holds_only(path: Path, tables: set[str]) -> bool:
+    """True if `path` is an empty file or a SQLite database with exactly these tables."""
+    if path.stat().st_size == 0:
+        return True
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            found = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            return {name for (name,) in found} == tables
+    except sqlite3.Error:
+        return False
+
+
+def seed_database(path: Path, seed: int = 42, force: bool = False) -> dict[str, int]:
+    """Write the sample database to `path`, replacing an earlier sample database.
+
+    Any other file already there is left alone and raises FileExistsError, unless `force`
+    is set.
+    """
+    rows = build_rows(seed)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
+        if not force and not _holds_only(path, set(rows)):
+            raise FileExistsError(f"{path} exists and is not a sample database; not replacing it.")
         path.unlink()
 
-    rows = build_rows(seed)
     conn = sqlite3.connect(path)
     try:
         conn.executescript(SCHEMA)

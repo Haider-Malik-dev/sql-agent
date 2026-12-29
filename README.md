@@ -70,6 +70,8 @@ sqlagent ask "Which 5 customers spent the most in 2025?"
 ```
 
 `python scripts/seed_db.py` builds the same database without installing the package.
+Seeding again replaces an earlier sample database. Any other file at that path is left alone
+unless you pass `sqlagent seed --force`.
 
 ## Usage
 

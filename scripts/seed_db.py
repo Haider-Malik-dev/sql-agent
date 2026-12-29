@@ -9,6 +9,10 @@ from sqlagent.seed import seed_database  # noqa: E402
 
 if __name__ == "__main__":
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data/shop.db")
-    for table, count in seed_database(target).items():
+    try:
+        counts = seed_database(target)
+    except FileExistsError as e:
+        sys.exit(str(e))
+    for table, count in counts.items():
         print(f"{table:<12} {count:>6}")
     print(f"wrote {target}")

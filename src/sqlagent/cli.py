@@ -90,7 +90,11 @@ def _open_db(settings: Settings) -> Database:
 
 
 def cmd_seed(args: argparse.Namespace, settings: Settings) -> int:
-    counts = seed_database(settings.db_path, seed=args.seed)
+    try:
+        counts = seed_database(settings.db_path, seed=args.seed, force=args.force)
+    except FileExistsError as e:
+        console.print(f"[red]{e} Use --force to overwrite it.[/red]")
+        return 2
     table = Table(title=f"Seeded {settings.db_path}")
     table.add_column("table")
     table.add_column("rows", justify="right")
@@ -213,6 +217,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     seed = sub.add_parser("seed", help="build the sample e-commerce database")
     seed.add_argument("--seed", type=int, default=42, help="random seed (default: 42)")
+    seed.add_argument(
+        "--force", action="store_true", help="overwrite a file that isn't a sample database"
+    )
     seed.set_defaults(func=cmd_seed)
 
     ask = sub.add_parser("ask", help="answer one question")
