@@ -7,6 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
@@ -20,6 +21,8 @@ from sqlagent.seed import seed_database
 from sqlagent.tools import ToolBox
 from sqlagent.trace import RunResult, ToolCallTrace
 
+# Console.print reads [square brackets] as markup, so anything that comes from the model, the
+# database or the user goes through escape() first.
 console = Console()
 
 # Row cap for scoring eval answers: far above the agent's own cap, so results compare whole.
@@ -34,21 +37,22 @@ def _one_line(text: str, width: int = 60) -> str:
 def print_tool_call(step: int, call: ToolCallTrace) -> None:
     arg = call.input.get("query") or call.input.get("table_name") or ""
     if call.error:
-        detail = f"[red]{_one_line(call.error)}[/red]"
+        detail = f"[red]{escape(_one_line(call.error))}[/red]"
     else:
         rows = f"{call.row_count} rows" if call.row_count is not None else ""
         detail = f"[dim]{rows}{' (truncated)' if call.truncated else ''}[/dim]"
     console.print(
-        f"[cyan]{step:>2}[/cyan] [bold]{call.tool}[/bold] {_one_line(arg)}  "
+        f"[cyan]{step:>2}[/cyan] [bold]{call.tool}[/bold] {escape(_one_line(arg))}  "
         f"{detail} [dim]{call.duration_ms:.0f} ms[/dim]"
     )
 
 
 def print_result(result: RunResult) -> None:
     style = "green" if result.status == "answered" else "yellow"
-    console.print(Panel(result.answer or "(no answer)", title=result.status, border_style=style))
+    answer = escape(result.answer or "(no answer)")
+    console.print(Panel(answer, title=result.status, border_style=style))
     if result.error:
-        console.print(f"[yellow]{result.error}[/yellow]")
+        console.print(f"[yellow]{escape(result.error)}[/yellow]")
     for i, sql in enumerate(result.sql, start=1):
         label = "SQL" if len(result.sql) == 1 else f"SQL {i}/{len(result.sql)}"
         console.print(f"[dim]{label}[/dim]")
@@ -93,9 +97,9 @@ def cmd_seed(args: argparse.Namespace, settings: Settings) -> int:
     try:
         counts = seed_database(settings.db_path, seed=args.seed, force=args.force)
     except FileExistsError as e:
-        console.print(f"[red]{e} Use --force to overwrite it.[/red]")
+        console.print(f"[red]{escape(str(e))} Use --force to overwrite it.[/red]")
         return 2
-    table = Table(title=f"Seeded {settings.db_path}")
+    table = Table(title=f"Seeded {escape(str(settings.db_path))}")
     table.add_column("table")
     table.add_column("rows", justify="right")
     for name, count in counts.items():
@@ -142,20 +146,20 @@ def print_eval_result(index: int, total: int, result: QuestionResult) -> None:
         f"[dim]{result.duration_ms / 1000:.1f}s[/dim]"
     )
     if result.reason:
-        console.print(f"       [dim]{_one_line(result.reason, 90)}[/dim]")
+        console.print(f"       [dim]{escape(_one_line(result.reason, 90))}[/dim]")
 
 
 def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     try:
         questions = load_questions(args.questions)
     except EvalSetError as e:
-        console.print(f"[red]{e}[/red]")
+        console.print(f"[red]{escape(str(e))}[/red]")
         return 2
     if args.only:
         wanted = {name.strip() for name in args.only.split(",") if name.strip()}
         unknown = wanted - {q.id for q in questions}
         if unknown:
-            console.print(f"[red]Unknown question ids: {', '.join(sorted(unknown))}[/red]")
+            console.print(f"[red]Unknown question ids: {escape(', '.join(sorted(unknown)))}[/red]")
             return 2
         questions = [q for q in questions if q.id in wanted]
 
@@ -180,7 +184,7 @@ def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
                 on_result=report,
             )
         except (EvalSetError, EvalAborted) as e:
-            console.print(f"[red]{e}[/red]")
+            console.print(f"[red]{escape(str(e))}[/red]")
             return 2
 
     console.print(f"accuracy  {summary.correct}/{summary.total} ({summary.accuracy:.1%})")
@@ -193,7 +197,7 @@ def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(summary.model_dump_json(indent=2) + "\n", encoding="utf-8")
-        console.print(f"[dim]wrote {args.out}[/dim]")
+        console.print(f"[dim]wrote {escape(str(args.out))}[/dim]")
     if args.min_accuracy is not None and summary.accuracy < args.min_accuracy:
         console.print(f"[red]accuracy below --min-accuracy {args.min_accuracy:.0%}[/red]")
         return 1
@@ -249,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = Settings.from_env()
     except ValidationError as e:
-        console.print(f"[red]Invalid configuration in environment:[/red]\n{e}")
+        console.print(f"[red]Invalid configuration in environment:[/red]\n{escape(str(e))}")
         return 2
     if args.db is not None:
         settings.db_path = args.db
@@ -258,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args, settings)
     except (DatabaseError, LLMError) as e:
-        console.print(f"[red]{e}[/red]")
+        console.print(f"[red]{escape(str(e))}[/red]")
         return 2
 
 
