@@ -19,6 +19,9 @@ ALLOWED = [
     'SELECT "delete" FROM (SELECT 1 AS "delete")',
     "SELECT name FROM sqlite_master WHERE type = 'table'",
     "SELECT replace(email, '@example.com', '') FROM customers",
+    # A table can share its name with a function that is refused.
+    "SELECT * FROM edit",
+    'SELECT e.id FROM "edit" AS e JOIN orders ON orders.id = e.id',
 ]
 
 BLOCKED = [
@@ -79,6 +82,10 @@ TRICKY = [
     ("SELECT readfile('/etc/passwd')", "readfile"),
     ("SELECT writefile('/tmp/x', 'data')", "writefile"),
     ("SELECT fts3_tokenizer('simple')", "fts3_tokenizer"),
+    ("SELECT edit('text') FROM edit", "edit"),
+    ("SELECT * FROM edit('text')", "edit"),
+    ("SELECT * FROM orders JOIN load_extension('evil.so')", "load_extension"),
+    ("SELECT * FROM main.load_extension('evil.so')", "load_extension"),
     # ATTACH and friends, alone and inside expressions.
     ("ATTACH 'file:other.db?mode=ro' AS other", "Only SELECT"),
     ("SELECT (ATTACH 'other.db' AS other)", "parse"),

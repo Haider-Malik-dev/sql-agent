@@ -357,3 +357,14 @@ def test_masking_does_not_apply_to_run_sql(db: Database) -> None:
     # Documented limitation: masking covers describe_table samples, not query results.
     outcome = ToolBox(db).run("run_sql", {"query": "SELECT email FROM customers WHERE id = 1"})
     assert json.loads(outcome.content)["rows"] == [["usman.dubois1@example.com"]]
+
+
+def test_a_table_named_like_a_refused_function_can_be_queried(tmp_path: Path) -> None:
+    path = make_db(
+        tmp_path / "wiki.db",
+        "CREATE TABLE edit (id INTEGER, note TEXT); INSERT INTO edit VALUES (1, 'typo');",
+    )
+    with Database(path) as db:
+        assert db.run_query("SELECT note FROM edit").rows == [("typo",)]
+        with pytest.raises(UnsafeQueryError, match="not allowed"):
+            db.run_query("SELECT edit(note) FROM edit")

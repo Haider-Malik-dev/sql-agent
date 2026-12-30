@@ -84,8 +84,11 @@ def check_select_only(sql: str) -> None:
     for node in statement.walk():
         if isinstance(node, _FORBIDDEN):
             raise UnsafeQueryError(f"Query contains a forbidden {node.key.upper()} clause.")
+        if isinstance(node, exp.Anonymous) and node.name.lower() in FORBIDDEN_FUNCTIONS:
+            # Only calls: `FROM edit` reads a table that happens to have a function's name.
+            raise UnsafeQueryError(f"The function {node.name}() is not allowed.")
         if isinstance(node, (exp.Anonymous, exp.Table)):
-            _check_name(node.name)
+            _check_not_pragma(node.name)
         elif (
             isinstance(node, exp.Identifier)
             and not node.quoted
@@ -97,10 +100,7 @@ def check_select_only(sql: str) -> None:
             )
 
 
-def _check_name(name: str) -> None:
-    """Check the name of a function call or a table (table-valued functions are both)."""
-    if name.lower() in FORBIDDEN_FUNCTIONS:
-        raise UnsafeQueryError(f"The function {name}() is not allowed.")
+def _check_not_pragma(name: str) -> None:
     # pragma_table_info(...) parses as a function, pragma_database_list as a table.
     if name.lower().startswith("pragma_"):
         raise UnsafeQueryError(
