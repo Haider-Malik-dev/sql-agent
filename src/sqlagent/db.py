@@ -110,10 +110,10 @@ class Database:
             )
         ]
         foreign_keys = [
-            {"column": src, "references": f"{ref_table}.{ref_col}"}
-            for src, ref_table, ref_col in self._conn.execute(
-                'SELECT "from", "table", "to" FROM pragma_foreign_key_list(?)', (table,)
-            )
+            {"column": src, "references": self._referenced(ref_table, ref_col, seq)}
+            for src, ref_table, ref_col, seq in self._conn.execute(
+                'SELECT "from", "table", "to", seq FROM pragma_foreign_key_list(?)', (table,)
+            ).fetchall()
         ]
         # Safe to interpolate: the name was checked against sqlite_master above.
         try:
@@ -126,6 +126,17 @@ class Database:
             return TableInfo(table, columns, foreign_keys, [], [], samples_unreadable=True)
         sample_columns = [d[0] for d in cursor.description]
         return TableInfo(table, columns, foreign_keys, sample_columns, samples)
+
+    def _referenced(self, table: str, column: str | None, position: int) -> str:
+        if column is None:
+            # `REFERENCES customers` with no column means the primary key of customers.
+            key = self._conn.execute(
+                "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", (table,)
+            ).fetchall()
+            if position >= len(key):
+                return table
+            column = key[position][0]
+        return f"{table}.{column}"
 
     def run_query(self, sql: str) -> QueryResult:
         check_select_only(sql)

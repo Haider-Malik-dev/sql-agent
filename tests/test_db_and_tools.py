@@ -134,6 +134,38 @@ def test_describe_table_includes_foreign_keys_and_samples(db: Database) -> None:
     assert len(info.sample_rows) == 3
 
 
+def make_db(path: Path, script: str) -> Path:
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(script)
+    return path
+
+
+def test_foreign_key_without_a_column_names_the_primary_key(tmp_path: Path) -> None:
+    # `REFERENCES customers` is valid and common. It used to reach the model as customers.None.
+    path = make_db(
+        tmp_path / "fk.db",
+        """
+        CREATE TABLE customers (code TEXT PRIMARY KEY);
+        CREATE TABLE rooms (floor INTEGER, number INTEGER, PRIMARY KEY (number, floor));
+        CREATE TABLE bookings (
+            customer TEXT REFERENCES customers,
+            room_number INTEGER,
+            room_floor INTEGER,
+            agent INTEGER REFERENCES missing_table,
+            FOREIGN KEY (room_number, room_floor) REFERENCES rooms
+        );
+        """,
+    )
+    with Database(path) as db:
+        keys = {k["column"]: k["references"] for k in db.describe_table("bookings").foreign_keys}
+    assert keys == {
+        "customer": "customers.code",
+        "room_number": "rooms.number",
+        "room_floor": "rooms.floor",
+        "agent": "missing_table",
+    }
+
+
 def test_describe_table_rejects_unknown_names(db: Database) -> None:
     with pytest.raises(DatabaseError, match="Unknown table"):
         db.describe_table('orders"; DROP TABLE orders; --')
