@@ -115,7 +115,9 @@ def cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
 def cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
     with open_database(settings) as db:
         agent = _build_agent(settings, db)
-        console.print("[dim]Ask about the shop's data. Empty line or 'exit' to quit.[/dim]")
+        console.print(
+            f"[dim]Ask about {escape(settings.db_path.name)}. Empty line or 'exit' to quit.[/dim]"
+        )
         while True:
             try:
                 question = console.input("[bold]> [/bold]").strip()

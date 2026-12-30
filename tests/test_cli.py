@@ -24,9 +24,10 @@ def db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-def use_fake_llm(monkeypatch: pytest.MonkeyPatch, responses: list) -> None:
+def use_fake_llm(monkeypatch: pytest.MonkeyPatch, responses: list) -> FakeAnthropic:
     fake = FakeAnthropic(responses)
     monkeypatch.setattr(cli, "ClaudeClient", lambda **_: ClaudeClient(client=fake))
+    return fake
 
 
 def test_ask_prints_square_brackets_as_they_are(
@@ -46,6 +47,21 @@ def test_ask_prints_square_brackets_as_they_are(
     assert "run_sql SELECT [full path] FROM files" in printed
     assert "no such column: /a" in printed
     assert "One [full path] value starts with [/a]." in printed
+
+
+def test_other_databases_are_not_taken_for_the_sample_shop(
+    monkeypatch: pytest.MonkeyPatch, db_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The prompt used to say the data was an e-commerce business with ISO dates, whatever
+    # --db pointed at.
+    fake = use_fake_llm(monkeypatch, [text_turn("Two.")])
+    questions = iter(["How many files are there?", ""])
+    monkeypatch.setattr(cli.console, "input", lambda *args: next(questions))
+    assert cli.main(["--db", str(db_path), "chat"]) == 0
+    assert f"Ask about {db_path.name}." in capsys.readouterr().out
+    [request] = fake.calls
+    for word in ("commerce", "shop", "order", "customer"):
+        assert word not in request["system"]
 
 
 @pytest.mark.parametrize("flags", [[], ["--json"]])

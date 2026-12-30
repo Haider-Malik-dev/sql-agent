@@ -17,7 +17,7 @@ from sqlagent.trace import RunResult, StepTrace, ToolCallTrace, append_jsonl
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """\
-You answer questions about an e-commerce business by querying its SQLite database.
+You answer questions about the data in a SQLite database by querying it.
 
 How to work:
 - Use the tools. Start with list_tables, then describe_table for each table you need, \
@@ -26,11 +26,11 @@ before writing any SQL against it.
 - If run_sql returns an error, read it, fix the query and try again.
 - Do the aggregation in SQL. Results are capped at a few hundred rows.
 - The database is read-only and only single SELECT statements (CTEs allowed) are accepted.
-- Dates are ISO-8601 text; use strftime() or string comparison to filter by year or month.
+- SQLite has no date type. Look at the sample rows to see how a date is stored before you \
+filter on it: strftime() reads ISO-8601 text, and Unix time only with the 'unixepoch' modifier.
 
 When you have the answer, reply in plain prose: lead with the direct answer and the key \
-numbers, then state any assumption you made (for example, which order statuses count as \
-revenue). Keep it short. Don't paste the SQL; it is shown to the user separately.
+numbers, then state any assumption you made (for example, which rows you left out). Keep it short. Don't paste the SQL; it is shown to the user separately.
 """
 
 ToolCallback = Callable[[int, ToolCallTrace], None]
