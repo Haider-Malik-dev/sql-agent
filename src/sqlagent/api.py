@@ -9,10 +9,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from sqlagent.agent import SQLAgent
-from sqlagent.config import Settings
+from sqlagent.config import Settings, build_toolbox
 from sqlagent.db import Database, DatabaseError
 from sqlagent.llm import ClaudeClient, LLMError
-from sqlagent.tools import ToolBox
 from sqlagent.trace import RunResult
 
 load_dotenv()
@@ -75,7 +74,7 @@ def ask(
     with db:
         agent = SQLAgent(
             llm,
-            ToolBox(db, sample_rows=settings.sample_rows, pii_columns=settings.pii_columns),
+            build_toolbox(settings, db),
             max_steps=request.max_steps or settings.max_steps,
             trace_path=settings.trace_path,
         )

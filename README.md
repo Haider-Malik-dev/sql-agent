@@ -42,7 +42,7 @@ Three tools are exposed, all with `strict: true` schemas:
 |---|---|
 | `list_tables` | table and view names |
 | `describe_table(table_name)` | columns and types, foreign keys, 3 sample rows with email and phone masked; for a view, its columns only |
-| `run_sql(query)` | up to 200 rows as JSON, plus a note if the result was truncated |
+| `run_sql(query)` | up to 200 rows and 40,000 characters as JSON, plus a note if the result was cut |
 
 | Module | Responsibility |
 |---|---|
@@ -138,7 +138,8 @@ The image seeds the demo database at build time. Mount another SQLite file over
 
 All settings are environment variables (see `.env.example`): `LLM_MODEL` (default
 `claude-opus-5-5`), `LLM_EFFORT` (default `medium`), `SQLAGENT_DB`, `SQLAGENT_MAX_STEPS`
-(12), `SQLAGENT_MAX_ROWS` (200), `SQLAGENT_QUERY_TIMEOUT` (5 seconds) and
+(12), `SQLAGENT_MAX_ROWS` (200), `SQLAGENT_MAX_RESULT_CHARS` (40,000),
+`SQLAGENT_QUERY_TIMEOUT` (5 seconds) and
 `SQLAGENT_TRACE_FILE` (`traces/runs.jsonl`; empty disables it). If the trace can't be
 written, the answer is still returned and a warning goes to stderr.
 
@@ -249,8 +250,9 @@ The model writes the SQL, so every query is treated as untrusted:
    `data_version` counter that SQLite reads when it searches a full-text (FTS5) table.
    SQLite calls it with what it actually compiled, so it still holds if sqlglot and SQLite
    ever disagree about what a query means.
-4. **Size limits.** At most 200 rows go back to the model, with an explicit note when
-   the result was cut, so it aggregates in SQL instead of paging through raw rows. No
+4. **Size limits.** At most 200 rows and 40,000 characters go back to the model, with an
+   explicit note when the result was cut, so it aggregates in SQL instead of paging through
+   raw rows. If the first row is too long by itself, its long values are cut instead. No
    string or blob may exceed 1 MB, so `zeroblob(1000000000)` fails instead of allocating
    a gigabyte in one step that the timeout can't interrupt.
 5. **Timeout.** A SQLite progress handler aborts any query that runs past 5 seconds.
@@ -275,6 +277,7 @@ bypassed.
 | Huge values | `SELECT zeroblob(1000000000)` | 1 MB value limit |
 | Runaway queries | an unbounded recursive CTE | 5-second timeout |
 | Large results | `SELECT * FROM order_items` | 200-row cap |
+| Long text | `SELECT body FROM articles` | 40,000-character cap |
 
 Rejected or failed queries go back to Claude as `is_error` tool results, so a blocked
 query is something the model can correct, not a crash.
@@ -357,9 +360,8 @@ pool, and each request gets its own connection and agent.
   selects, including the masked columns, and names are not masked unless you add them.
 - **SQLite only.** Postgres support would mean a read-only role and `statement_timeout`
   in place of `mode=ro`, the authorizer and the progress handler.
-- **Tool output is capped by rows, not total size.** Each value is capped at 1 MB, but 200
-  rows of long text could still send a large payload to the model. The same cap means a
-  database with values over 1 MB can't return them at all.
+- **Values over 1 MB can't be read.** The cap that stops a runaway `zeroblob` also applies
+  to stored ones. On text that long even `length()` fails.
 - **Chat history grows without bound.** Long `chat` sessions would need compaction or
   trimming of old tool results.
 - **No streaming.** The CLI shows tool calls as they happen but the final answer arrives

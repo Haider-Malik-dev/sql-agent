@@ -6,7 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from sqlagent.db import Database
 from sqlagent.masking import DEFAULT_PII_COLUMNS, parse_column_rules
+from sqlagent.tools import DEFAULT_MAX_CHARS, ToolBox
 
 DEFAULT_MODEL = "claude-opus-5-5"
 
@@ -20,6 +22,7 @@ class Settings(BaseModel):
     max_tokens: int = Field(default=16_000, gt=0)
     max_steps: int = Field(default=12, gt=0)
     max_rows: int = Field(default=200, gt=0)
+    max_result_chars: int = Field(default=DEFAULT_MAX_CHARS, ge=1_000)
     query_timeout_s: float = Field(default=5.0, gt=0)
     trace_path: Path | None = Path("traces/runs.jsonl")
     # Sample rows describe_table shows per table (0 turns them off), and the columns whose
@@ -42,6 +45,7 @@ class Settings(BaseModel):
             "effort": "LLM_EFFORT",
             "max_steps": "SQLAGENT_MAX_STEPS",
             "max_rows": "SQLAGENT_MAX_ROWS",
+            "max_result_chars": "SQLAGENT_MAX_RESULT_CHARS",
             "query_timeout_s": "SQLAGENT_QUERY_TIMEOUT",
             "sample_rows": "SQLAGENT_SAMPLE_ROWS",
         }
@@ -57,3 +61,12 @@ class Settings(BaseModel):
             # Set but empty means "don't write traces".
             values["trace_path"] = Path(trace) if trace else None
         return cls.model_validate(values)
+
+
+def build_toolbox(settings: Settings, db: Database) -> ToolBox:
+    return ToolBox(
+        db,
+        sample_rows=settings.sample_rows,
+        pii_columns=settings.pii_columns,
+        max_chars=settings.max_result_chars,
+    )

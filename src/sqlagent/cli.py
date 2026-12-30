@@ -13,12 +13,11 @@ from rich.syntax import Syntax
 from rich.table import Table
 
 from sqlagent.agent import SQLAgent
-from sqlagent.config import Settings
+from sqlagent.config import Settings, build_toolbox
 from sqlagent.db import Database, DatabaseError
 from sqlagent.evals import EvalAborted, EvalSetError, QuestionResult, load_questions, run_eval
 from sqlagent.llm import ClaudeClient, LLMError
 from sqlagent.seed import seed_database
-from sqlagent.tools import ToolBox
 from sqlagent.trace import RunResult, ToolCallTrace
 
 # Console.print reads [square brackets] as markup, so anything that comes from the model, the
@@ -78,15 +77,11 @@ def _build_agent(
     llm = llm or _build_llm(settings)
     return SQLAgent(
         llm,
-        _toolbox(settings, db),
+        build_toolbox(settings, db),
         max_steps=settings.max_steps,
         trace_path=settings.trace_path,
         on_tool_call=print_tool_call if verbose else None,
     )
-
-
-def _toolbox(settings: Settings, db: Database) -> ToolBox:
-    return ToolBox(db, sample_rows=settings.sample_rows, pii_columns=settings.pii_columns)
 
 
 def _open_db(settings: Settings) -> Database:

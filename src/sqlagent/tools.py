@@ -77,8 +77,40 @@ class ToolOutcome:
     sql: str | None = None
 
 
-def _to_json(payload: dict[str, Any]) -> str:
+# About 10,000 tokens. The row cap alone would let 200 rows of long text through.
+DEFAULT_MAX_CHARS = 40_000
+# Sample rows only have to show what a column looks like.
+SAMPLE_VALUE_CHARS = 200
+
+
+def _to_json(payload: Any) -> str:
     return json.dumps(payload, default=str, ensure_ascii=False)
+
+
+def _plain(value: Any) -> Any:
+    return f"<{len(value):,} bytes of binary data>" if isinstance(value, bytes) else value
+
+
+def _shorten(value: Any, limit: int) -> Any:
+    if isinstance(value, str) and len(value) > limit:
+        return f"{value[:limit]}... [cut, {len(value):,} characters in all]"
+    return value
+
+
+def _fit(rows: list[list[Any]], max_chars: int) -> list[list[Any]]:
+    """The longest run of rows from the first whose JSON fits in max_chars.
+
+    If the first row is too long by itself, its long values are cut, so there is always
+    something to go on.
+    """
+    used = 0
+    for n, row in enumerate(rows):
+        used += len(_to_json(row)) + 2  # comma and space
+        if used > max_chars:
+            if n:
+                return rows[:n]
+            return [[_shorten(value, max_chars // (2 * len(row))) for value in row]]
+    return rows
 
 
 class ToolBox:
@@ -88,9 +120,11 @@ class ToolBox:
         *,
         sample_rows: int = 3,
         pii_columns: tuple[str, ...] = DEFAULT_PII_COLUMNS,
+        max_chars: int = DEFAULT_MAX_CHARS,
     ) -> None:
         self.db = db
         self.sample_rows = sample_rows
+        self.max_chars = max_chars
         self.mask = ColumnMask(pii_columns)
 
     def run(self, name: str, tool_input: dict[str, Any]) -> ToolOutcome:
@@ -127,7 +161,9 @@ class ToolBox:
             masked = [c for c in info.sample_columns if self.mask.applies(info.name, c)]
             payload["sample_rows"] = [
                 {
-                    col: mask_value(value) if col in masked else value
+                    col: mask_value(value)
+                    if col in masked
+                    else _shorten(_plain(value), SAMPLE_VALUE_CHARS)
                     for col, value in zip(info.sample_columns, row, strict=True)
                 }
                 for row in info.sample_rows
@@ -144,19 +180,33 @@ class ToolBox:
 
     def _run_sql(self, args: _RunSqlInput) -> ToolOutcome:
         result = self.db.run_query(args.query)
+        full = [[_plain(value) for value in row] for row in result.rows]
+        rows = _fit(full, self.max_chars)
         payload: dict[str, Any] = {
             "columns": result.columns,
-            "rows": [list(row) for row in result.rows],
-            "row_count": len(result.rows),
+            "rows": rows,
+            "row_count": len(rows),
         }
-        if result.truncated:
+        too_long = rows != full
+        if too_long and rows[0] != full[0]:
+            payload["note"] = (
+                f"The first row alone is over the {self.max_chars:,}-character limit, so its long "
+                "values were cut and no other row is shown. Select fewer columns, or use "
+                "length() or substr() on the long ones."
+            )
+        elif too_long:
+            payload["note"] = (
+                f"Output cut to the first {len(rows)} rows to stay under {self.max_chars:,} "
+                "characters; more rows exist. Aggregate, or select fewer or shorter columns."
+            )
+        elif result.truncated:
             payload["note"] = (
                 f"Output truncated to the first {self.db.max_rows} rows; more rows exist. "
                 "Aggregate or add a LIMIT if you need the full picture."
             )
         return ToolOutcome(
             _to_json(payload),
-            row_count=len(result.rows),
-            truncated=result.truncated,
+            row_count=len(rows),
+            truncated=result.truncated or too_long,
             sql=args.query,
         )

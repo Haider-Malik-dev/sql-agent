@@ -10,9 +10,11 @@ def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_MODEL", "claude-sonnet-5-5")
     monkeypatch.setenv("LLM_EFFORT", "high")
     monkeypatch.setenv("SQLAGENT_MAX_STEPS", "4")
+    monkeypatch.setenv("SQLAGENT_MAX_RESULT_CHARS", "5000")
     monkeypatch.setenv("SQLAGENT_TRACE_FILE", "logs/t.jsonl")
     settings = Settings.from_env()
     assert (settings.model, settings.effort, settings.max_steps) == ("claude-sonnet-5-5", "high", 4)
+    assert settings.max_result_chars == 5000
     assert settings.trace_path == Path("logs/t.jsonl")
 
 

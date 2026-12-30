@@ -353,6 +353,56 @@ def test_sample_row_count_and_mask_rules_are_configurable(db: Database) -> None:
     assert "***" not in described["sample_rows"][0]["email"]
 
 
+@pytest.fixture
+def articles_db(tmp_path: Path) -> Iterator[Database]:
+    path = make_db(
+        tmp_path / "articles.db",
+        """
+        CREATE TABLE articles (id INTEGER PRIMARY KEY, body TEXT, cover BLOB);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+        INSERT INTO articles SELECT i, replace(hex(zeroblob(1500)), '00', 'word '), zeroblob(300)
+        FROM n;
+        UPDATE articles SET body = replace(hex(zeroblob(90000)), '00', 'long ') WHERE id = 60;
+        """,
+    )
+    with Database(path) as database:
+        yield database
+
+
+def test_long_text_is_cut_to_the_character_limit(articles_db: Database) -> None:
+    # Only the number of rows was limited, so 60 articles of 7,500 characters all went to the
+    # model at once.
+    outcome = ToolBox(articles_db, max_chars=40_000).run(
+        "run_sql", {"query": "SELECT id, body FROM articles ORDER BY id"}
+    )
+    result = json.loads(outcome.content)
+    assert [row[0] for row in result["rows"]] == [1, 2, 3, 4, 5]
+    assert all(len(row[1]) == 7_500 for row in result["rows"])  # whole rows, not cut ones
+    assert "first 5 rows to stay under 40,000 characters" in result["note"]
+    assert (outcome.row_count, outcome.truncated) == (5, True)
+    assert len(outcome.content) < 41_000
+
+
+def test_a_single_row_over_the_limit_has_its_long_values_cut(articles_db: Database) -> None:
+    outcome = ToolBox(articles_db, max_chars=40_000).run(
+        "run_sql", {"query": "SELECT id, body FROM articles ORDER BY id DESC"}
+    )
+    result = json.loads(outcome.content)
+    [[number, body]] = result["rows"]
+    assert number == 60
+    assert body.startswith("long long ") and body.endswith("... [cut, 450,000 characters in all]")
+    assert "first row alone is over" in result["note"]
+    assert outcome.truncated and len(outcome.content) < 41_000
+
+
+def test_samples_show_the_start_of_long_text_and_the_size_of_binary_data(
+    articles_db: Database,
+) -> None:
+    first = _describe(ToolBox(articles_db), "articles")["sample_rows"][0]
+    assert first["body"] == "word " * 40 + "... [cut, 7,500 characters in all]"
+    assert first["cover"] == "<300 bytes of binary data>"
+
+
 def test_masking_does_not_apply_to_run_sql(db: Database) -> None:
     # Documented limitation: masking covers describe_table samples, not query results.
     outcome = ToolBox(db).run("run_sql", {"query": "SELECT email FROM customers WHERE id = 1"})
