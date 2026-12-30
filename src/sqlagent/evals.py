@@ -20,6 +20,9 @@ from sqlagent.trace import RunResult, RunStatus
 DEFAULT_QUESTIONS = "shop_questions.toml"
 # Numbers are compared after rounding, so 151130.83 matches 151130.8300000001.
 DECIMALS = 2
+# Below this, two decimals say too little: a rate of 0.063 would match 0.056, and 0.004 would
+# match 0. Such numbers are rounded to two significant digits instead.
+SMALL = 0.1
 # Upper bound on column mappings tried per question; real results need one or two.
 _MAX_MAPPINGS = 10_000
 _NUMBER = re.compile(r"-?\d+(\.\d+)?")
@@ -90,6 +93,15 @@ def load_questions(path: Path | None = None) -> list[EvalQuestion]:
     return questions
 
 
+def _round(value: float) -> float:
+    # The same figure worked out in another order can differ in its last bits. Without this
+    # step 0.285 and 0.28500000000000003 round to 0.28 and 0.29.
+    value = round(value, 9 if abs(value) < 1 else 6)
+    if 0 < abs(value) < SMALL:
+        return float(f"{value:.2g}")
+    return round(value, DECIMALS)
+
+
 def _normalise(value: Any) -> Any:
     """Make equal answers compare equal: 2024 == '2024', 6.300000001 == 6.3, 'Books' == 'books'."""
     if isinstance(value, str):
@@ -99,7 +111,7 @@ def _normalise(value: Any) -> Any:
         else:
             return text.casefold()
     if isinstance(value, (bool, int, float)):
-        return round(float(value), DECIMALS)
+        return _round(float(value))
     return value
 
 

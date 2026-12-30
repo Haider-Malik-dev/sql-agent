@@ -129,6 +129,24 @@ def test_results_that_differ_do_not_match(actual: list[tuple], reason: str) -> N
     assert reason in why
 
 
+@pytest.mark.parametrize(
+    ("expected", "actual", "same"),
+    [
+        (0.0634, 0.0561, False),  # both 0.06 at two decimals
+        (0.004, 0, False),
+        (0.0634, 0.063, True),
+        (0.004, 0.0040000001, True),
+        (0, 5.7e-14, True),  # what is left when equal sums are subtracted
+        (0.285, 0.28500000000000003, True),  # 28.5 / 100 and 0.057 * 5
+        (151130.285, 151130.28500000003, True),
+        (-0.0634, 0.0634, False),
+        (0.25, 0.2549, True),
+    ],
+)
+def test_small_and_noisy_numbers(expected: float, actual: float, same: bool) -> None:
+    assert compare_results([(expected,)], [(actual,)])[0] is same
+
+
 def test_duplicate_rows_count() -> None:
     assert not compare_results([(1,), (1,), (2,)], [(1,), (2,), (2,)])[0]
 

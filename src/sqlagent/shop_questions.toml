@@ -3,7 +3,8 @@
 # Each question has a reference query; `sqlagent eval` runs it to get the expected result
 # and compares that with the result of the last query the agent ran. Extra columns in the
 # agent's result are fine, column order and names are ignored, numbers are compared to
-# 2 decimal places, and row order only counts when `ordered = true`.
+# 2 decimal places (2 significant digits below 0.1), and row order only counts when
+# `ordered = true`.
 #
 # Where a question needs a definition (what counts as revenue, which orders count), the
 # question states it, so a miss means the agent got it wrong rather than chose differently.

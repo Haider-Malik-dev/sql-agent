@@ -194,8 +194,9 @@ agent ran successfully, runs it again with a 10,000-row cap and compares the res
   row. Extra columns, column names and column order don't matter.
 - Rows are compared as a multiset unless the question asks for an order
   (`ordered = true`, used once, for "from most to fewest").
-- Numbers are rounded to 2 decimal places, numeric text counts as a number, and text is
-  compared without regard to case.
+- Numbers are rounded to 2 decimal places, or to 2 significant digits below 0.1, so a rate
+  of 0.063 doesn't pass for 0.056. Numeric text counts as a number, and text is compared
+  without regard to case.
 - A run that ends without an answer (step cap, refusal, error), or answers without
   running any SQL, counts as wrong.
 
