@@ -139,7 +139,8 @@ The image seeds the demo database at build time. Mount another SQLite file over
 All settings are environment variables (see `.env.example`): `LLM_MODEL` (default
 `claude-opus-5-5`), `LLM_EFFORT` (default `medium`), `SQLAGENT_DB`, `SQLAGENT_MAX_STEPS`
 (12), `SQLAGENT_MAX_ROWS` (200), `SQLAGENT_QUERY_TIMEOUT` (5 seconds) and
-`SQLAGENT_TRACE_FILE` (`traces/runs.jsonl`; empty disables it).
+`SQLAGENT_TRACE_FILE` (`traces/runs.jsonl`; empty disables it). If the trace can't be
+written, the answer is still returned and a warning goes to stderr.
 
 `SQLAGENT_SAMPLE_ROWS` (3) sets how many sample rows `describe_table` returns; 0 turns
 them off. `SQLAGENT_PII_COLUMNS` (`customers.email,customers.phone`) lists the columns

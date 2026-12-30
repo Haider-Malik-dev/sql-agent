@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -12,6 +13,8 @@ from anthropic.types.beta import BetaMessage
 from sqlagent.llm import ClaudeClient, LLMError
 from sqlagent.tools import TOOL_DEFINITIONS, ToolBox
 from sqlagent.trace import RunResult, StepTrace, ToolCallTrace, append_jsonl
+
+log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """\
 You answer questions about an e-commerce business by querying its SQLite database.
@@ -78,7 +81,11 @@ class SQLAgent:
 
         result.duration_ms = _elapsed_ms(start)
         if self.trace_path is not None:
-            append_jsonl(self.trace_path, result)
+            try:
+                append_jsonl(self.trace_path, result)
+            except OSError as e:
+                # The answer has been paid for; losing its log line shouldn't lose it too.
+                log.warning("Could not write the trace to %s: %s", self.trace_path, e)
         return result
 
     def _loop(self, result: RunResult) -> None:

@@ -187,3 +187,16 @@ def test_chat_history_carries_over_between_questions(make_agent: AgentFactory):
     roles = [m["role"] for m in fake.calls[1]["messages"]]
     assert roles == ["user", "assistant", "user"]
     assert fake.calls[1]["messages"][0]["content"] == "How many customers are there?"
+
+
+def test_unwritable_trace_file_does_not_lose_the_answer(
+    db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    fake = FakeAnthropic([text_turn("There are 500 customers.")])
+    # A folder can't be opened as a file, whatever the platform.
+    agent = SQLAgent(ClaudeClient(client=fake), ToolBox(db), trace_path=tmp_path)
+
+    result = agent.ask("How many customers are there?")
+
+    assert result.answer == "There are 500 customers."
+    assert f"Could not write the trace to {tmp_path}" in caplog.text
