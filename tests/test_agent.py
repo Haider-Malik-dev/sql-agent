@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import anthropic
@@ -11,6 +12,7 @@ from sqlagent.agent import SQLAgent
 from sqlagent.db import Database
 from sqlagent.llm import FALLBACK_BETA, ClaudeClient
 from sqlagent.tools import ToolBox
+from sqlagent.trace import RunResult, append_jsonl
 
 TOP_CUSTOMERS_SQL = """
 SELECT c.first_name || ' ' || c.last_name AS customer,
@@ -200,3 +202,23 @@ def test_unwritable_trace_file_does_not_lose_the_answer(
 
     assert result.answer == "There are 500 customers."
     assert f"Could not write the trace to {tmp_path}" in caplog.text
+
+
+def test_runs_that_finish_together_keep_their_own_trace_lines(tmp_path: Path) -> None:
+    # The API answers in threads. On Windows some lines were lost or written over.
+    path = tmp_path / "runs.jsonl"
+
+    def write(worker: int) -> None:
+        for n in range(60):
+            answer = "x" * (n * 13 % 700)
+            append_jsonl(
+                path,
+                RunResult(question=f"{worker}-{n}", answer=answer, status="answered", model="m"),
+            )
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(write, range(8)))
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    questions = [json.loads(line)["question"] for line in lines]
+    assert sorted(questions) == sorted(f"{w}-{n}" for w in range(8) for n in range(60))

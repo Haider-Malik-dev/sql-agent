@@ -336,7 +336,8 @@ dangling `tool_use` can't break the next question.
 
 **One JSON line per run.** Traces go to `traces/runs.jsonl` with the question, status,
 every step's stop reason, model, latency and token counts, and every tool call's input,
-duration, row count and error. That is enough to answer "why did this take 9 steps?" with
+duration, row count and error. The file is locked for each line, so API requests that
+finish together don't damage each other's. That is enough to answer "why did this take 9 steps?" with
 `jq`, without adding a tracing service.
 
 **Sync code.** SQLite access is synchronous and a question is a sequential chain of
