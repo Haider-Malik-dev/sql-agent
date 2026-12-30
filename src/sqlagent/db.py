@@ -38,6 +38,19 @@ def _authorize(action: int, arg1: str | None, arg2: str | None, *_: object) -> i
     return sqlite3.SQLITE_DENY
 
 
+def _decode(raw: bytes) -> str:
+    """Text as UTF-8, or as Windows-1252 if it isn't.
+
+    SQLite stores whatever bytes it is given, and a database filled from an old Windows
+    export often holds cp1252. Python's default is to fail the whole query on the first
+    such value, which no rewritten query can fix.
+    """
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
 class DatabaseError(Exception):
     pass
 
@@ -87,6 +100,7 @@ class Database:
         # attached-database slot, so allowing zero turns them off at the connection.
         self._conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
+        self._conn.text_factory = _decode
 
     def close(self) -> None:
         self._conn.close()
@@ -134,9 +148,7 @@ class Database:
             cursor = self._conn.execute(f'SELECT * FROM "{table}" LIMIT ?', (sample_rows,))
             samples = cursor.fetchall()
         except sqlite3.Error:
-            # A value over the size limit, or text that isn't UTF-8. The columns are still
-            # enough to write a query with. SQLite's message is dropped because it quotes
-            # the text it couldn't decode, which may come from a column that is masked.
+            # A value over the size limit. The columns are still enough to write a query with.
             return TableInfo(table, columns, foreign_keys, [], [], samples_unreadable=True)
         sample_columns = [d[0] for d in cursor.description]
         return TableInfo(table, columns, foreign_keys, sample_columns, samples)

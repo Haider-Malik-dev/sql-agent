@@ -173,8 +173,8 @@ class ToolBox:
                 payload["masked_columns"] = masked
             if info.samples_unreadable:
                 payload["note"] = (
-                    "The sample rows could not be read: they hold a value over 1 MB or text "
-                    "that is not UTF-8. Select only the columns you need."
+                    "The sample rows could not be read: they hold a value over 1 MB. "
+                    "Select only the columns you need."
                 )
         return ToolOutcome(_to_json(payload), row_count=len(info.sample_rows))
 

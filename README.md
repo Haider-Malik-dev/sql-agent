@@ -360,6 +360,9 @@ pool, and each request gets its own connection and agent.
   selects, including the masked columns, and names are not masked unless you add them.
 - **SQLite only.** Postgres support would mean a read-only role and `statement_timeout`
   in place of `mode=ro`, the authorizer and the progress handler.
+- **Old text encodings are read, not searched.** Text that isn't UTF-8 is taken to be
+  Windows-1252, the usual case for a database filled from an old Windows export. SQLite
+  still compares the stored bytes, so `WHERE city = 'Málaga'` doesn't find such a row.
 - **Values over 1 MB can't be read.** The cap that stops a runaway `zeroblob` also applies
   to stored ones. On text that long even `length()` fails.
 - **Chat history grows without bound.** Long `chat` sessions would need compaction or

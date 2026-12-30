@@ -311,23 +311,36 @@ def test_tables_without_pii_have_no_masked_columns_key(db: Database) -> None:
     assert len(described["sample_rows"]) == 3
 
 
-@pytest.mark.parametrize("value", ["zeroblob(2000000)", "CAST(x'636166e9' AS TEXT)"])
-def test_describe_table_still_returns_columns_when_a_sample_cannot_be_read(
-    tmp_path: Path, value: str
-) -> None:
-    # A value over the size limit, or text that isn't UTF-8, used to crash the whole run.
+def test_text_in_an_old_windows_encoding_is_read(tmp_path: Path) -> None:
+    # One such value used to fail every query that returned it.
+    path = make_db(
+        tmp_path / "shops.db",
+        """
+        CREATE TABLE shops (id INTEGER PRIMARY KEY, name TEXT, phone TEXT);
+        INSERT INTO shops VALUES (1, CAST(x'436166e9' AS TEXT), '555-0100'), (2, 'Łódź', NULL);
+        """,
+    )
+    with Database(path) as db:
+        assert db.run_query("SELECT name FROM shops ORDER BY id").rows == [("Café",), ("Łódź",)]
+        described = _describe(ToolBox(db, pii_columns=("shops.phone",)), "shops")
+    assert described["sample_rows"] == [
+        {"id": 1, "name": "Café", "phone": "***-**00"},
+        {"id": 2, "name": "Łódź", "phone": None},
+    ]
+
+
+def test_describe_table_still_returns_columns_when_a_sample_cannot_be_read(tmp_path: Path) -> None:
+    # A value over the size limit used to crash the whole run.
     path = tmp_path / "photos.db"
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE photos (id INTEGER PRIMARY KEY, data)")
-        conn.execute(f"INSERT INTO photos VALUES (1, {value})")
+        conn.execute("INSERT INTO photos VALUES (1, zeroblob(2000000))")
         conn.commit()
     with Database(path) as db:
         described = _describe(ToolBox(db), "photos")
     assert [c["name"] for c in described["columns"]] == ["id", "data"]
     assert described["sample_rows"] == []
     assert "could not be read" in described["note"]
-    # SQLite's own message quotes the bad text, which would get past the PII mask.
-    assert "caf" not in json.dumps(described)
 
 
 def test_sample_rows_can_be_turned_off(db: Database) -> None:
