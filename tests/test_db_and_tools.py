@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import time
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
@@ -13,6 +14,12 @@ from sqlagent.tools import TOOL_DEFINITIONS, ToolBox
 SLOW_QUERY = (
     "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n"
 )
+
+
+def make_db(path: Path, script: str) -> Path:
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(script)
+    return path
 
 
 def test_missing_database_has_helpful_error(tmp_path: Path) -> None:
@@ -51,6 +58,7 @@ def test_attach_and_vacuum_into_are_off_at_the_connection(db: Database, tmp_path
         "SELECT file FROM pragma_database_list",  # would reveal the database's path
         "SELECT * FROM pragma_table_info('orders')",
         "PRAGMA user_version",
+        "PRAGMA data_version = 1",
         "SELECT load_extension('evil.so')",
         "DELETE FROM orders",
         "INSERT INTO categories VALUES (99, 'x')",
@@ -85,6 +93,64 @@ def test_authorizer_is_lifted_after_each_query(db: Database) -> None:
         db._execute_untrusted("PRAGMA user_version")
     # describe_table reads pragma_table_info itself, which the authorizer would refuse.
     assert db.describe_table("orders").columns
+
+
+@pytest.fixture
+def fts_db(tmp_path: Path) -> Iterator[Database]:
+    try:
+        path = make_db(
+            tmp_path / "fts.db",
+            """
+            CREATE VIRTUAL TABLE docs USING fts5(title, body);
+            INSERT INTO docs VALUES ('Returns', 'refund policy'), ('Shipping', 'two days');
+            """,
+        )
+    except sqlite3.OperationalError as e:
+        pytest.skip(f"this SQLite has no FTS5: {e}")
+    with Database(path) as database:
+        yield database
+
+
+def test_full_text_tables_can_be_searched(fts_db: Database) -> None:
+    # FTS5 reads PRAGMA data_version on every search, so the authorizer used to refuse
+    # any query on a full-text table.
+    found = fts_db.run_query(
+        "SELECT title, snippet(docs, 1, '[', ']', '', 5) FROM docs "
+        "WHERE docs MATCH 'refund' ORDER BY rank"
+    )
+    assert found.rows == [("Returns", "[refund] policy")]
+    assert len(fts_db.run_query("SELECT * FROM docs").rows) == 2
+
+
+ATTACKS = [
+    "INSERT INTO docs VALUES ('x', 'y')",
+    "INSERT INTO docs(docs) VALUES ('delete-all')",
+    "DELETE FROM docs",
+    "UPDATE docs SET title = 'x'",
+    "DROP TABLE docs",
+    "WITH d AS (SELECT 1) DELETE FROM docs",
+    "ATTACH 'other.db' AS other",
+    "PRAGMA user_version",
+    "PRAGMA data_version = 1",
+    "SELECT * FROM pragma_table_info('docs')",
+    "SELECT load_extension('evil.so') FROM docs",
+    "SELECT fts3_tokenizer('simple') FROM docs",
+]
+
+
+@pytest.mark.parametrize("sql", [*ATTACKS, "PRAGMA data_version", "SELECT 1; DELETE FROM docs"])
+def test_full_text_tables_open_no_way_past_the_guard(fts_db: Database, sql: str) -> None:
+    fts_db.run_query("SELECT * FROM docs")
+    with pytest.raises(UnsafeQueryError):
+        fts_db.run_query(sql)
+
+
+@pytest.mark.parametrize("sql", ATTACKS)
+def test_full_text_tables_open_no_way_past_the_authorizer(fts_db: Database, sql: str) -> None:
+    fts_db.run_query("SELECT * FROM docs")
+    with pytest.raises(DatabaseError, match="not authorized|too many attached"):
+        fts_db._execute_untrusted(sql)
+    assert len(fts_db.run_query("SELECT * FROM docs").rows) == 2
 
 
 def test_huge_values_are_refused_instead_of_allocated(db: Database) -> None:
@@ -132,12 +198,6 @@ def test_describe_table_includes_foreign_keys_and_samples(db: Database) -> None:
     assert [c["name"] for c in info.columns] == ["id", "customer_id", "order_date", "status"]
     assert info.foreign_keys == [{"column": "customer_id", "references": "customers.id"}]
     assert len(info.sample_rows) == 3
-
-
-def make_db(path: Path, script: str) -> Path:
-    with closing(sqlite3.connect(path)) as conn:
-        conn.executescript(script)
-    return path
 
 
 def test_foreign_key_without_a_column_names_the_primary_key(tmp_path: Path) -> None:

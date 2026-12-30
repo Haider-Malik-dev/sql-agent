@@ -244,9 +244,10 @@ The model writes the SQL, so every query is treated as untrusted:
    (`pragma_database_list` would reveal the database's path on disk), queries over
    20,000 characters, and statement keywords that sqlglot ended up reading as names.
 3. **Authorizer.** While a model query runs, a SQLite authorizer callback allows only
-   table reads and function calls, minus the functions the guard refuses. SQLite calls
-   it with what it actually compiled, so it still holds if sqlglot and SQLite ever
-   disagree about what a query means.
+   table reads and function calls, minus the functions the guard refuses, plus the
+   `data_version` counter that SQLite reads when it searches a full-text (FTS5) table.
+   SQLite calls it with what it actually compiled, so it still holds if sqlglot and SQLite
+   ever disagree about what a query means.
 4. **Size limits.** At most 200 rows go back to the model, with an explicit note when
    the result was cut, so it aggregates in SQL instead of paging through raw rows. No
    string or blob may exceed 1 MB, so `zeroblob(1000000000)` fails instead of allocating

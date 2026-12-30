@@ -22,8 +22,8 @@ def _authorize(action: int, arg1: str | None, arg2: str | None, *_: object) -> i
     """SQLite authorizer for untrusted queries: deny anything that isn't a plain read.
 
     SQLite calls this while compiling a statement, so it sees what SQLite actually parsed,
-    not what sqlglot thought the text meant. Denials include PRAGMA (and pragma_* table
-    functions), ATTACH, DETACH, transactions and every kind of write.
+    not what sqlglot thought the text meant. Denials include ATTACH, DETACH, transactions,
+    every kind of write, and PRAGMA (and pragma_* table functions) with one exception.
     """
     if action in _ALLOWED_ACTIONS:
         return sqlite3.SQLITE_OK
@@ -31,6 +31,10 @@ def _authorize(action: int, arg1: str | None, arg2: str | None, *_: object) -> i
         # For SQLITE_FUNCTION, arg2 is the function name.
         name = (arg2 or "").lower()
         return sqlite3.SQLITE_DENY if name in FORBIDDEN_FUNCTIONS else sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_PRAGMA and arg1 == "data_version" and arg2 is None:
+        # A full-text (FTS5) table reads this change counter whenever it is searched. It is
+        # the one PRAGMA allowed, only without an argument, and it can't change anything.
+        return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
 
 
