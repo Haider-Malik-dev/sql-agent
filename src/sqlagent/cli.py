@@ -13,7 +13,7 @@ from rich.syntax import Syntax
 from rich.table import Table
 
 from sqlagent.agent import SQLAgent
-from sqlagent.config import Settings, build_toolbox
+from sqlagent.config import Settings, build_toolbox, open_database
 from sqlagent.db import Database, DatabaseError
 from sqlagent.evals import EvalAborted, EvalSetError, QuestionResult, load_questions, run_eval
 from sqlagent.llm import ClaudeClient, LLMError
@@ -84,10 +84,6 @@ def _build_agent(
     )
 
 
-def _open_db(settings: Settings) -> Database:
-    return Database(settings.db_path, settings.max_rows, settings.query_timeout_s)
-
-
 def cmd_seed(args: argparse.Namespace, settings: Settings) -> int:
     try:
         counts = seed_database(settings.db_path, seed=args.seed, force=args.force)
@@ -104,7 +100,7 @@ def cmd_seed(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
-    with _open_db(settings) as db:
+    with open_database(settings) as db:
         agent = _build_agent(settings, db, verbose=not args.json)
         if args.json:
             result = agent.ask(args.question)
@@ -117,7 +113,7 @@ def cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
-    with _open_db(settings) as db:
+    with open_database(settings) as db:
         agent = _build_agent(settings, db)
         console.print("[dim]Ask about the shop's data. Empty line or 'exit' to quit.[/dim]")
         while True:
@@ -161,7 +157,7 @@ def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     # Fails here, before any question runs, if there are no credentials.
     llm = _build_llm(settings)
     with (
-        _open_db(settings) as agent_db,
+        open_database(settings) as agent_db,
         Database(settings.db_path, EVAL_MAX_ROWS, settings.query_timeout_s) as score_db,
     ):
         done = 0

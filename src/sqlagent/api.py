@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from sqlagent.agent import SQLAgent
-from sqlagent.config import Settings, build_toolbox
+from sqlagent.config import Settings, build_toolbox, open_database
 from sqlagent.db import Database, DatabaseError
 from sqlagent.llm import ClaudeClient, LLMError
 from sqlagent.trace import RunResult
@@ -67,7 +67,7 @@ def ask(
     # Sync endpoint: FastAPI runs it in a worker thread, and each request gets its own
     # SQLite connection and a fresh agent with no shared history.
     try:
-        db = Database(settings.db_path, settings.max_rows, settings.query_timeout_s)
+        db = open_database(settings)
     except DatabaseError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
 

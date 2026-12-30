@@ -29,6 +29,8 @@ class Settings(BaseModel):
     # values are masked in them.
     sample_rows: int = Field(default=3, ge=0, le=20)
     pii_columns: tuple[str, ...] = DEFAULT_PII_COLUMNS
+    # Refuse queries that read those columns, instead of only masking them in the samples.
+    block_pii: bool = False
 
     @field_validator("pii_columns", mode="before")
     @classmethod
@@ -48,6 +50,7 @@ class Settings(BaseModel):
             "max_result_chars": "SQLAGENT_MAX_RESULT_CHARS",
             "query_timeout_s": "SQLAGENT_QUERY_TIMEOUT",
             "sample_rows": "SQLAGENT_SAMPLE_ROWS",
+            "block_pii": "SQLAGENT_BLOCK_PII",
         }
         values: dict[str, object] = {
             field: os.environ[name] for field, name in env_names.items() if os.environ.get(name)
@@ -61,6 +64,15 @@ class Settings(BaseModel):
             # Set but empty means "don't write traces".
             values["trace_path"] = Path(trace) if trace else None
         return cls.model_validate(values)
+
+
+def open_database(settings: Settings) -> Database:
+    return Database(
+        settings.db_path,
+        settings.max_rows,
+        settings.query_timeout_s,
+        blocked_columns=settings.pii_columns if settings.block_pii else (),
+    )
 
 
 def build_toolbox(settings: Settings, db: Database) -> ToolBox:

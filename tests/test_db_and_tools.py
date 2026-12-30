@@ -416,8 +416,65 @@ def test_samples_show_the_start_of_long_text_and_the_size_of_binary_data(
     assert first["cover"] == "<300 bytes of binary data>"
 
 
+BLOCKED = ("customers.email", "customers.phone")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT email FROM customers",
+        "SELECT * FROM customers",
+        'SELECT c."EMAIL" AS x FROM customers AS c',
+        "SELECT id FROM customers WHERE email LIKE 'a%'",
+        "SELECT id FROM customers ORDER BY phone",
+        "SELECT COUNT(DISTINCT substr(email, 1, 1)) FROM customers",
+        "WITH c AS (SELECT * FROM customers) SELECT phone FROM c",
+        "SELECT (SELECT max(email) FROM customers) FROM orders LIMIT 1",
+        "SELECT json_group_array(email) FROM customers",
+    ],
+)
+def test_blocked_columns_cannot_be_read_in_any_way(seeded_db: Path, sql: str) -> None:
+    with Database(seeded_db, blocked_columns=BLOCKED) as db:
+        outcome = ToolBox(db).run("run_sql", {"query": sql})
+    assert outcome.is_error
+    assert "holds personal data and can't be used in a query" in outcome.content
+    assert "customers.email" in outcome.content or "customers.phone" in outcome.content
+    assert "@example.com" not in outcome.content
+
+
+def test_blocking_leaves_the_rest_of_the_table_usable(seeded_db: Path) -> None:
+    with Database(seeded_db, blocked_columns=BLOCKED) as db:
+        assert db.run_query("SELECT COUNT(*) FROM customers").rows == [(500,)]
+        assert db.run_query(
+            "SELECT c.city FROM customers c JOIN orders o ON o.customer_id = c.id LIMIT 1"
+        ).rows
+        described = _describe(ToolBox(db), "customers")
+        assert described["blocked_columns"] == ["email", "phone"]
+        assert len(described["sample_rows"]) == 3
+        # An ordinary mistake still gets SQLite's own message.
+        with pytest.raises(DatabaseError, match="no such column: nope"):
+            db.run_query("SELECT nope FROM customers")
+
+
+def test_a_blocked_column_cannot_be_read_through_a_view(tmp_path: Path) -> None:
+    path = make_db(
+        tmp_path / "views.db",
+        """
+        CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT);
+        INSERT INTO customers VALUES (1, 'ann@example.com');
+        CREATE VIEW contacts AS SELECT id, email AS address FROM customers;
+        """,
+    )
+    with Database(path, blocked_columns=("*.email",)) as db:
+        assert db.run_query("SELECT id FROM customers").rows == [(1,)]
+        # SQLite resolves every column of a view, so one that includes it can't be used at all.
+        for sql in ("SELECT address FROM contacts", "SELECT id FROM contacts"):
+            with pytest.raises(DatabaseError, match="customers.email .*view contacts reads"):
+                db.run_query(sql)
+
+
 def test_masking_does_not_apply_to_run_sql(db: Database) -> None:
-    # Documented limitation: masking covers describe_table samples, not query results.
+    # Masking covers describe_table samples. Keeping queries out takes blocked_columns.
     outcome = ToolBox(db).run("run_sql", {"query": "SELECT email FROM customers WHERE id = 1"})
     assert json.loads(outcome.content)["rows"] == [["usman.dubois1@example.com"]]
 

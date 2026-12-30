@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlagent.guard import FORBIDDEN_FUNCTIONS, check_select_only
+from sqlagent.masking import ColumnMask
 
 # Largest string or blob SQLite will build or return. Stops zeroblob(1e9) and friends from
 # allocating gigabytes in a single step, which the timeout can't interrupt.
@@ -78,12 +79,20 @@ class TableInfo:
 
 
 class Database:
-    def __init__(self, path: Path, max_rows: int = 200, timeout_s: float = 5.0) -> None:
+    def __init__(
+        self,
+        path: Path,
+        max_rows: int = 200,
+        timeout_s: float = 5.0,
+        blocked_columns: tuple[str, ...] = (),
+    ) -> None:
+        """`blocked_columns` are `table.column` rules, as for masking, that run_query can't read."""
         if not path.exists():
             raise DatabaseError(f"Database not found at {path}. Run `sqlagent seed` first.")
         self.path = path
         self.max_rows = max_rows
         self.timeout_s = timeout_s
+        self.blocked = ColumnMask(blocked_columns)
         # mode=ro makes SQLite itself refuse writes, whatever the SQL guard lets through.
         try:
             self._conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
@@ -189,12 +198,32 @@ class Database:
         deadline = time.monotonic() + self.timeout_s
         # SQLite calls this every N VM instructions; a non-zero return aborts the query.
         self._conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
+        refused: list[str] = []
+        views = self.list_views() if self.blocked.rules else []
+
+        def authorize(
+            action: int, arg1: str | None, arg2: str | None, schema: str | None, view: str | None
+        ) -> int:
+            # For SQLITE_READ, the arguments are the table and column that hold the data, even
+            # if the query goes through an alias or a view.
+            if action == sqlite3.SQLITE_READ and self.blocked.applies(arg1 or "", arg2 or ""):
+                through = f" (which the view {view} reads)" if view in views else ""
+                refused.append(f"{arg1}.{arg2}{through}")
+                return sqlite3.SQLITE_DENY
+            return _authorize(action, arg1, arg2)
+
         # Only for this query: describe_table's own pragma_table_info calls need PRAGMA.
-        self._conn.set_authorizer(_authorize)
+        self._conn.set_authorizer(authorize)
         try:
             cursor = self._conn.execute(sql)
             rows = cursor.fetchmany(self.max_rows + 1)
-        except sqlite3.OperationalError as e:
+        except sqlite3.DatabaseError as e:
+            if refused:
+                raise DatabaseError(
+                    f"{refused[0]} holds personal data and can't be used in a query, not even in "
+                    "a filter. Name the columns you need instead of using *, and use the tables "
+                    "instead of a view that includes it."
+                ) from e
             if "interrupted" in str(e):
                 raise QueryTimeoutError(
                     f"Query cancelled after {self.timeout_s:g}s. "
@@ -206,7 +235,7 @@ class Database:
                     "and ordinary functions are allowed."
                 ) from e
             raise DatabaseError(str(e)) from e
-        except sqlite3.Error as e:
+        except sqlite3.Error as e:  # raised by the module itself, not by SQLite
             raise DatabaseError(str(e)) from e
         finally:
             self._conn.set_authorizer(None)

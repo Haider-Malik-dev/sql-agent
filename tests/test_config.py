@@ -3,7 +3,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from sqlagent.config import Settings
+from sqlagent.config import Settings, open_database
+from sqlagent.db import DatabaseError
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,8 +44,25 @@ def test_pii_defaults_and_empty_value(monkeypatch: pytest.MonkeyPatch) -> None:
     assert Settings.from_env().pii_columns == ()
 
 
+def test_blocking_personal_data_is_off_until_it_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch, seeded_db: Path
+) -> None:
+    query = "SELECT email FROM customers LIMIT 1"
+    monkeypatch.setenv("SQLAGENT_DB", str(seeded_db))
+    with open_database(Settings.from_env()) as db:
+        assert db.run_query(query).rows
+    monkeypatch.setenv("SQLAGENT_BLOCK_PII", "1")
+    with open_database(Settings.from_env()) as db, pytest.raises(DatabaseError, match="email"):
+        db.run_query(query)
+
+
 @pytest.mark.parametrize(
-    ("name", "value"), [("SQLAGENT_PII_COLUMNS", "email"), ("SQLAGENT_SAMPLE_ROWS", "500")]
+    ("name", "value"),
+    [
+        ("SQLAGENT_PII_COLUMNS", "email"),
+        ("SQLAGENT_SAMPLE_ROWS", "500"),
+        ("SQLAGENT_BLOCK_PII", "please"),
+    ],
 )
 def test_invalid_sample_settings_are_rejected(
     monkeypatch: pytest.MonkeyPatch, name: str, value: str

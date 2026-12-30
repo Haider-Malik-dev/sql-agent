@@ -146,7 +146,8 @@ written, the answer is still returned and a warning goes to stderr.
 `SQLAGENT_SAMPLE_ROWS` (3) sets how many sample rows `describe_table` returns; 0 turns
 them off. `SQLAGENT_PII_COLUMNS` (`customers.email,customers.phone`) lists the columns
 masked in those rows, as `table.column` or `*.column` for every table; set it empty to
-mask nothing. With the defaults, a sample customer comes back as:
+mask nothing. `SQLAGENT_BLOCK_PII=1` also makes `run_sql` refuse any query that reads one of
+them, as described [below](#design-decisions). With the defaults, a sample customer comes back as:
 
 ```json
 {"id": 1, "first_name": "Usman", "last_name": "Dubois", "email": "u***@example.com",
@@ -272,6 +273,7 @@ bypassed.
 | `PRAGMA`, including in subqueries | `SELECT file FROM pragma_database_list` | guard, authorizer |
 | Extension loading, file functions | `SELECT load_extension('x.so')` | guard, authorizer; `sqlite3` also leaves extension loading off |
 | A keyword the parser reads as a name | `SELECT 1 --` + newline + `DELETE FROM orders` | guard |
+| A blocked column, with `SQLAGENT_BLOCK_PII=1` | `SELECT 1 FROM customers WHERE email LIKE 'a%'` | authorizer |
 | Text that can't be parsed | `SELECT 'unterminated`, 3,000 nested brackets | guard (returned as an error, not a crash) |
 | Very long queries | a 50,000-value `IN (...)` list | guard (20,000-character limit) |
 | Huge values | `SELECT zeroblob(1000000000)` | 1 MB value limit |
@@ -313,8 +315,15 @@ domain, anything else keeps its punctuation and last two characters. The result 
 the masked columns so the model doesn't take the stars for the data. A view gets no
 sample rows, because it can show a masked column under another name. That keeps personal
 data out of schema exploration, which happens on nearly every question. `run_sql` is not
-masked: a question like "how many customers use each email domain" needs the real
-values, and hiding them there would take a view or an authorizer rule per column.
+masked, because a question like "how many customers use each email domain" needs the real
+values.
+
+**Blocking is enforced by SQLite.** When no question may see those columns, set
+`SQLAGENT_BLOCK_PII=1`. The authorizer then refuses a query that touches one anywhere: in the
+output, in `SELECT *`, in a filter or a sort, or through a view that gives it another name.
+It is told which stored column is being read, so there is no SQL text to outsmart. The
+model gets the column's name in the error and can leave it out. Counting and joining the same
+table still work, but a view that includes such a column can't be used at all.
 
 **Errors are data.** Bad SQL, unknown tables and guard rejections all come back as tool
 results with `is_error: true` rather than exceptions. Only failures the model can't fix
@@ -356,8 +365,10 @@ pool, and each request gets its own connection and agent.
   queries is judged on the second, and a final query that returns the whole ranking
   when the question asked for the top one fails. Twenty questions on one synthetic
   database is also a small sample.
-- **Masking covers `describe_table` samples only.** `run_sql` returns whatever the query
-  selects, including the masked columns, and names are not masked unless you add them.
+- **Masking and blocking go by column name.** Only the columns in `SQLAGENT_PII_COLUMNS` are
+  covered. Names aren't in it unless you add them, and neither is a copy of an email in
+  another table, a notes field or a full-text index. Without `SQLAGENT_BLOCK_PII`, `run_sql`
+  returns whatever the query selects.
 - **SQLite only.** Postgres support would mean a read-only role and `statement_timeout`
   in place of `mode=ro`, the authorizer and the progress handler.
 - **Old text encodings are read, not searched.** Text that isn't UTF-8 is taken to be

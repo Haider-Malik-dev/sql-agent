@@ -34,7 +34,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "describe_table",
         "description": "Show a table's columns and types, its foreign keys and, unless turned "
-        "off, a few sample rows with personal data masked. For a view, show its columns. Call "
+        "off, a few sample rows with personal data masked. run_sql can't read a column listed as "
+        "blocked. For a view, show its columns. Call "
         "this for every table or view you plan to query before writing SQL against it.",
         "strict": True,
         "input_schema": _object_schema(
@@ -176,6 +177,9 @@ class ToolBox:
                     "The sample rows could not be read: they hold a value over 1 MB. "
                     "Select only the columns you need."
                 )
+        blocked = [c["name"] for c in info.columns if self.db.blocked.applies(info.name, c["name"])]
+        if blocked:
+            payload["blocked_columns"] = blocked
         return ToolOutcome(_to_json(payload), row_count=len(info.sample_rows))
 
     def _run_sql(self, args: _RunSqlInput) -> ToolOutcome:
