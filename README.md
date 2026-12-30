@@ -40,8 +40,8 @@ Three tools are exposed, all with `strict: true` schemas:
 
 | Tool | What it returns |
 |---|---|
-| `list_tables` | table names |
-| `describe_table(table_name)` | columns and types, foreign keys, 3 sample rows with email and phone masked |
+| `list_tables` | table and view names |
+| `describe_table(table_name)` | columns and types, foreign keys, 3 sample rows with email and phone masked; for a view, its columns only |
 | `run_sql(query)` | up to 200 rows as JSON, plus a note if the result was truncated |
 
 | Module | Responsibility |
@@ -306,7 +306,8 @@ values). On a small database this costs a few extra steps per question.
 **Masked samples, unmasked queries.** Sample rows are there to show formats, not people,
 so `describe_table` masks the configured columns: an email keeps its first letter and
 domain, anything else keeps its punctuation and last two characters. The result lists
-the masked columns so the model doesn't take the stars for the data. That keeps personal
+the masked columns so the model doesn't take the stars for the data. A view gets no
+sample rows, because it can show a masked column under another name. That keeps personal
 data out of schema exploration, which happens on nearly every question. `run_sql` is not
 masked: a question like "how many customers use each email domain" needs the real
 values, and hiding them there would take a view or an authorizer rule per column.

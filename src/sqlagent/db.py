@@ -61,6 +61,7 @@ class TableInfo:
     sample_columns: list[str]
     sample_rows: list[tuple[Any, ...]]
     samples_unreadable: bool = False
+    is_view: bool = False
 
 
 class Database:
@@ -97,13 +98,22 @@ class Database:
         self.close()
 
     def list_tables(self) -> list[str]:
+        return self._names("table")
+
+    def list_views(self) -> list[str]:
+        return self._names("view")
+
+    def _names(self, kind: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT name FROM sqlite_master "
-            "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            "WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            (kind,),
         ).fetchall()
         return [r[0] for r in rows]
 
     def describe_table(self, table: str, sample_rows: int = 3) -> TableInfo:
+        if table in self.list_views():
+            return self._describe_view(table)
         if table not in self.list_tables():
             raise DatabaseError(f"Unknown table {table!r}. Call list_tables to see what exists.")
 
@@ -130,6 +140,22 @@ class Database:
             return TableInfo(table, columns, foreign_keys, [], [], samples_unreadable=True)
         sample_columns = [d[0] for d in cursor.description]
         return TableInfo(table, columns, foreign_keys, sample_columns, samples)
+
+    def _describe_view(self, view: str) -> TableInfo:
+        """A view's columns, without sample rows.
+
+        Masking goes by table and column name, and a view can show a masked column under
+        another name, so its rows can't be masked reliably.
+        """
+        try:
+            rows = self._conn.execute(
+                "SELECT name, type FROM pragma_table_info(?)", (view,)
+            ).fetchall()
+        except sqlite3.Error as e:
+            # A view can outlive a table it reads from.
+            raise DatabaseError(f"The view {view!r} can't be used: {e}") from e
+        columns = [{"name": name, "type": col_type} for name, col_type in rows]
+        return TableInfo(view, columns, [], [], [], is_view=True)
 
     def _referenced(self, table: str, column: str | None, position: int) -> str:
         if column is None:

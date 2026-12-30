@@ -368,3 +368,59 @@ def test_a_table_named_like_a_refused_function_can_be_queried(tmp_path: Path) ->
         assert db.run_query("SELECT note FROM edit").rows == [("typo",)]
         with pytest.raises(UnsafeQueryError, match="not allowed"):
             db.run_query("SELECT edit(note) FROM edit")
+
+
+@pytest.fixture
+def views_db(tmp_path: Path) -> Iterator[Database]:
+    path = make_db(
+        tmp_path / "views.db",
+        """
+        CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, email TEXT);
+        INSERT INTO customers VALUES (1, 'Ann', 'ann@example.com');
+        CREATE VIEW contacts AS SELECT name, email AS address FROM customers;
+        CREATE VIEW broken AS SELECT * FROM gone;
+        """,
+    )
+    with Database(path) as database:
+        yield database
+
+
+def test_views_are_listed_described_and_queried(views_db: Database) -> None:
+    box = ToolBox(views_db)
+    listed = box.run("list_tables", {})
+    assert json.loads(listed.content) == {"tables": ["customers"], "views": ["broken", "contacts"]}
+    assert listed.row_count == 3
+    assert _describe(box, "contacts") == {
+        "view": "contacts",
+        "columns": [{"name": "name", "type": "TEXT"}, {"name": "address", "type": "TEXT"}],
+    }
+    assert views_db.run_query("SELECT name FROM contacts").rows == [("Ann",)]
+
+
+def test_a_view_does_not_show_a_masked_column_under_another_name(views_db: Database) -> None:
+    # customers.email is masked in samples; contacts.address is the same data.
+    outcome = ToolBox(views_db, pii_columns=("customers.email",)).run(
+        "describe_table", {"table_name": "contacts"}
+    )
+    assert "ann@example.com" not in outcome.content
+
+
+def test_a_broken_view_is_a_tool_error(views_db: Database) -> None:
+    outcome = ToolBox(views_db).run("describe_table", {"table_name": "broken"})
+    assert outcome.is_error
+    assert "The view 'broken' can't be used" in outcome.content
+
+
+def test_a_view_cannot_get_a_write_or_a_pragma_past_the_authorizer(tmp_path: Path) -> None:
+    path = make_db(
+        tmp_path / "hostile.db",
+        """
+        CREATE TABLE t (id INTEGER);
+        CREATE VIEW leak AS SELECT file FROM pragma_database_list;
+        """,
+    )
+    with Database(path) as db:
+        with pytest.raises(DatabaseError, match="not authorized"):
+            db.run_query("SELECT * FROM leak")
+        with pytest.raises(UnsafeQueryError):
+            db.run_query("INSERT INTO leak VALUES ('x')")

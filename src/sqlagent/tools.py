@@ -26,7 +26,7 @@ def _object_schema(properties: dict[str, Any]) -> dict[str, Any]:
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "list_tables",
-        "description": "List every table in the database. Call this first when you "
+        "description": "List every table and view in the database. Call this first when you "
         "don't yet know which tables exist.",
         "strict": True,
         "input_schema": _object_schema({}),
@@ -34,11 +34,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "describe_table",
         "description": "Show a table's columns and types, its foreign keys and, unless turned "
-        "off, a few sample rows with personal data masked. Call this for every table you plan "
-        "to query before writing SQL against it.",
+        "off, a few sample rows with personal data masked. For a view, show its columns. Call "
+        "this for every table or view you plan to query before writing SQL against it.",
         "strict": True,
         "input_schema": _object_schema(
-            {"table_name": {"type": "string", "description": "Exact table name."}}
+            {"table_name": {"type": "string", "description": "Exact table or view name."}}
         ),
     },
     {
@@ -109,11 +109,15 @@ class ToolBox:
         return ToolOutcome(f"Unknown tool {name!r}.", is_error=True)
 
     def _list_tables(self) -> ToolOutcome:
-        tables = self.db.list_tables()
-        return ToolOutcome(_to_json({"tables": tables}), row_count=len(tables))
+        payload = {"tables": self.db.list_tables()}
+        if views := self.db.list_views():
+            payload["views"] = views
+        return ToolOutcome(_to_json(payload), row_count=sum(map(len, payload.values())))
 
     def _describe_table(self, args: _DescribeTableInput) -> ToolOutcome:
         info = self.db.describe_table(args.table_name, self.sample_rows)
+        if info.is_view:
+            return ToolOutcome(_to_json({"view": info.name, "columns": info.columns}), row_count=0)
         payload: dict[str, Any] = {
             "table": info.name,
             "columns": info.columns,
