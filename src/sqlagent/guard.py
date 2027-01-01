@@ -107,3 +107,22 @@ def _check_not_pragma(name: str) -> None:
             f"PRAGMA functions such as {name} are not allowed; "
             "use list_tables and describe_table for the schema."
         )
+
+
+def generated_column_sources(create_table: str) -> dict[str, set[str]]:
+    """The names used in the expression of each generated column, all in lower case.
+
+    Empty if sqlglot can't read the statement, so callers should treat a generated column that
+    is missing here as one that could hold anything.
+    """
+    try:
+        statement = sqlglot.parse_one(create_table, read="sqlite")
+    except (SqlglotError, RecursionError):
+        return {}
+    return {
+        column.name.lower(): {name.name.lower() for name in computed.find_all(exp.Identifier)}
+        for column in statement.find_all(exp.ColumnDef)
+        for computed in column.find_all(
+            exp.ComputedColumnConstraint, exp.GeneratedAsIdentityColumnConstraint
+        )
+    }

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from sqlagent.db import Database, DatabaseError
 from sqlagent.guard import UnsafeQueryError
-from sqlagent.masking import DEFAULT_PII_COLUMNS, ColumnMask, mask_value
+from sqlagent.masking import DEFAULT_PII_COLUMNS, mask_value
 
 
 def _object_schema(properties: dict[str, Any]) -> dict[str, Any]:
@@ -126,7 +126,7 @@ class ToolBox:
         self.db = db
         self.sample_rows = sample_rows
         self.max_chars = max_chars
-        self.mask = ColumnMask(pii_columns)
+        self.mask = db.mask_for(pii_columns)
 
     def run(self, name: str, tool_input: dict[str, Any]) -> ToolOutcome:
         try:

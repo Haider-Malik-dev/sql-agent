@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sqlagent.guard import FORBIDDEN_FUNCTIONS, check_select_only
+from sqlagent.guard import FORBIDDEN_FUNCTIONS, check_select_only, generated_column_sources
 from sqlagent.masking import ColumnMask
 
 # Largest string or blob SQLite will build or return. Stops zeroblob(1e9) and friends from
@@ -97,7 +98,6 @@ class Database:
         self.path = path
         self.max_rows = max_rows
         self.timeout_s = timeout_s
-        self.blocked = ColumnMask(blocked_columns)
         # mode=ro makes SQLite itself refuse writes, whatever the SQL guard lets through.
         try:
             self._conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
@@ -115,6 +115,7 @@ class Database:
         self._conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
         self._conn.text_factory = _decode
+        self.blocked = self.mask_for(blocked_columns)
 
     def close(self) -> None:
         self._conn.close()
@@ -140,6 +141,48 @@ class Database:
             (kind,),
         ).fetchall()
         return [r[0] for r in rows]
+
+    def mask_for(self, rules: Iterable[str]) -> ColumnMask:
+        """The rules, plus the generated columns that are worked out from a column they name.
+
+        A generated column such as lower(email) holds the same personal data. SQLite reads it
+        as a column of its own, so neither the authorizer nor the name gives it away.
+        """
+        mask = ColumnMask(rules)
+        if not mask.rules:
+            return mask
+        copies: list[str] = []
+        for table in self.list_tables():
+            sources = self._column_sources(table)
+            covered = {column for column in sources if mask.applies(table, column)}
+            # A generated column can be worked out from another one, so go round until no more
+            # are found.
+            while more := {c for c, used in sources.items() if c not in covered and used & covered}:
+                covered |= more
+            copies += [f"{table}.{column}" for column in covered]
+        return mask.also(copies)
+
+    def _column_sources(self, table: str) -> dict[str, set[str]]:
+        """The columns each column is worked out from, in lower case: none unless it is generated."""
+        try:
+            rows = self._conn.execute(
+                "SELECT name, hidden FROM pragma_table_xinfo(?)", (table,)
+            ).fetchall()
+        except sqlite3.OperationalError as e:
+            if "no such module" in str(e):
+                return {}  # A virtual table whose extension is missing. No query can read it.
+            raise
+        columns = {name.lower() for name, _ in rows}
+        generated = {name.lower() for name, hidden in rows if hidden in (2, 3)}
+        sources: dict[str, set[str]] = {name: set() for name in columns}
+        if generated:
+            sql = self._conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()[0]
+            found = generated_column_sources(sql)
+            # An expression that can't be read could use any column.
+            sources |= {name: found.get(name, columns) for name in generated}
+        return sources
 
     def describe_table(self, table: str, sample_rows: int = 3) -> TableInfo:
         if view := _find(table, self.list_views()):

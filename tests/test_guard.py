@@ -1,6 +1,11 @@
 import pytest
 
-from sqlagent.guard import MAX_QUERY_CHARS, UnsafeQueryError, check_select_only
+from sqlagent.guard import (
+    MAX_QUERY_CHARS,
+    UnsafeQueryError,
+    check_select_only,
+    generated_column_sources,
+)
 
 ALLOWED = [
     "SELECT 1",
@@ -149,3 +154,14 @@ def test_a_long_but_legal_query_is_allowed() -> None:
 def test_deep_nesting_is_an_error_not_a_crash(sql: str) -> None:
     with pytest.raises(UnsafeQueryError, match="parse"):
         check_select_only(sql)
+
+
+def test_generated_column_sources_reads_every_way_to_write_one() -> None:
+    table = """CREATE TABLE t (
+        a TEXT CHECK (a <> 'b'),
+        [b c] TEXT NOT NULL GENERATED ALWAYS AS (substr([a], 1, 3)) STORED,
+        `d` AS (json_extract(a, '$.x') || E) VIRTUAL,
+        e INTEGER
+    ) STRICT"""
+    assert generated_column_sources(table) == {"b c": {"a"}, "d": {"a", "e"}}
+    assert generated_column_sources("not a table (") == {}

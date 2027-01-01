@@ -25,6 +25,12 @@ class ColumnMask:
     def __init__(self, rules: Iterable[str] = DEFAULT_PII_COLUMNS) -> None:
         self.rules = frozenset(parse_column_rules(rules))
 
+    def also(self, columns: Iterable[str]) -> ColumnMask:
+        """A mask for `columns` too. They come from the database, so any name is allowed."""
+        mask = ColumnMask(())
+        mask.rules = self.rules | {column.lower() for column in columns}
+        return mask
+
     def applies(self, table: str, column: str) -> bool:
         column = column.lower()
         return f"{table.lower()}.{column}" in self.rules or f"*.{column}" in self.rules

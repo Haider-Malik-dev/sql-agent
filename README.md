@@ -323,7 +323,9 @@ values.
 output, in `SELECT *`, in a filter or a sort, or through a view that gives it another name.
 It is told which stored column is being read, so there is no SQL text to outsmart. The
 model gets the column's name in the error and can leave it out. Counting and joining the same
-table still work, but a view that includes such a column can't be used at all.
+table still work, but a view that includes such a column can't be used at all. A generated
+column that is worked out from a listed one, such as `lower(email)`, is masked and blocked
+with it.
 
 **Errors are data.** Bad SQL, unknown tables and guard rejections all come back as tool
 results with `is_error: true` rather than exceptions. Only failures the model can't fix

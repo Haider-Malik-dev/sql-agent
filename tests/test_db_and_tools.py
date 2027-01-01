@@ -517,6 +517,53 @@ def test_a_blocked_column_cannot_be_read_through_a_view(tmp_path: Path) -> None:
                 db.run_query(sql)
 
 
+GENERATED = """
+CREATE TABLE customers (
+    id INTEGER PRIMARY KEY,
+    email TEXT,
+    email_key TEXT GENERATED ALWAYS AS (lower("email")) STORED,
+    label TEXT AS (id || ': ' || email_key),
+    next_id INTEGER AS (id + 1)
+);
+INSERT INTO customers (email) VALUES ('Ann.Lee@example.com');
+"""
+
+
+def test_a_generated_copy_of_a_blocked_column_cannot_be_read(tmp_path: Path) -> None:
+    # SQLite reports a read of email_key as just that, so the copies of a blocked address could
+    # be queried, and describe_table showed them in full next to the masked original.
+    path = make_db(tmp_path / "g.db", GENERATED)
+    with Database(path, blocked_columns=("customers.email",)) as db:
+        for column in ("email_key", "label"):
+            with pytest.raises(DatabaseError, match=f"customers.{column} holds personal data"):
+                db.run_query(f"SELECT count(*) FROM customers WHERE {column} LIKE 'a%'")
+        assert db.run_query("SELECT next_id FROM customers").rows == [(2,)]
+        described = _describe(ToolBox(db), "customers")
+    assert described["sample_rows"] == [
+        {
+            "id": 1,
+            "email": "A***@example.com",
+            "email_key": "a***@example.com",
+            "label": "1***@example.com",
+            "next_id": 2,
+        }
+    ]
+    assert described["masked_columns"] == ["email", "email_key", "label"]
+    assert described["blocked_columns"] == ["email", "email_key", "label"]
+
+
+def test_a_generated_column_that_cannot_be_parsed_counts_as_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sqlagent.db.generated_column_sources", lambda sql: {})
+    path = make_db(tmp_path / "g.db", GENERATED + "CREATE TABLE sums (a, b AS (a + 1));")
+    with Database(path, blocked_columns=("customers.email",)) as db:
+        with pytest.raises(DatabaseError, match="personal data"):
+            db.run_query("SELECT next_id FROM customers")
+        # Nothing in this table is blocked, so there is nothing to copy.
+        assert db.run_query("SELECT b FROM sums").rows == []
+
+
 def test_masking_does_not_apply_to_run_sql(db: Database) -> None:
     # Masking covers describe_table samples. Keeping queries out takes blocked_columns.
     outcome = ToolBox(db).run("run_sql", {"query": "SELECT email FROM customers WHERE id = 1"})
