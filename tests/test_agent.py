@@ -181,6 +181,18 @@ def test_api_errors_end_the_run_cleanly(make_agent: AgentFactory, tmp_path: Path
     assert json.loads((tmp_path / "runs.jsonl").read_text())["status"] == "error"
 
 
+def test_ctrl_c_keeps_the_trace_of_the_steps_already_paid_for(
+    make_agent: AgentFactory, tmp_path: Path
+):
+    agent, _ = make_agent([tool_turn(("list_tables", {})), KeyboardInterrupt()])
+    result = agent.ask("Question")
+
+    assert result.status == "cancelled"
+    assert result.usage.input_tokens == 100
+    assert agent.history == []
+    assert json.loads((tmp_path / "runs.jsonl").read_text())["status"] == "cancelled"
+
+
 def test_chat_history_carries_over_between_questions(make_agent: AgentFactory):
     agent, fake = make_agent([text_turn("There are 500 customers."), text_turn("312 of them.")])
     agent.ask("How many customers are there?")

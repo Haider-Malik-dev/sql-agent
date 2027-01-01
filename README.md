@@ -107,6 +107,9 @@ SELECT c.first_name || ' ' || c.last_name AS customer, ...
 Step 2 shows Claude asking for several tools in one turn; step 3 shows a failed query
 going back as an error and being fixed on the next step.
 
+Ctrl+C stops the question, not the chat: the steps so far are printed and logged with the
+status `cancelled`, and the next question follows on from the last one that was answered.
+
 ### HTTP API
 
 ```bash

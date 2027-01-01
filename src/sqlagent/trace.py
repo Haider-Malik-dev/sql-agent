@@ -23,7 +23,7 @@ LOCK_SECONDS = 5.0
 # A Windows lock also keeps readers off the locked bytes, so it goes far past any real log.
 _LOCK_AT = 2**40
 
-RunStatus = Literal["answered", "max_steps", "max_tokens", "refusal", "error"]
+RunStatus = Literal["answered", "max_steps", "max_tokens", "refusal", "error", "cancelled"]
 
 
 class ToolCallTrace(BaseModel):

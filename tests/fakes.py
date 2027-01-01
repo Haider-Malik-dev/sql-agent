@@ -47,7 +47,7 @@ def text_turn(text: str, stop_reason: str = "end_turn") -> BetaMessage:
 class FakeAnthropic:
     """Replays scripted responses in order and records every request it receives."""
 
-    def __init__(self, responses: list[BetaMessage | Exception]) -> None:
+    def __init__(self, responses: list[BetaMessage | BaseException]) -> None:
         self.responses = list(responses)
         self.calls: list[dict[str, Any]] = []
         self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
@@ -58,7 +58,7 @@ class FakeAnthropic:
         if not self.responses:
             raise AssertionError("agent made more model calls than the test scripted")
         item = self.responses.pop(0)
-        if isinstance(item, Exception):
+        if isinstance(item, BaseException):
             raise item
         return item
 

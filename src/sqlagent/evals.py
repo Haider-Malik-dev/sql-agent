@@ -238,6 +238,8 @@ def run_eval(
             # Nothing came back from the model at all (bad key, no network). Every other
             # question would fail the same way, so stop instead of paying for retries.
             raise EvalAborted(f"Stopped at {q.id!r}: {run.error}")
+        if run.status == "cancelled":
+            raise EvalAborted(f"Stopped at {q.id!r} with Ctrl+C, after {len(results)} questions.")
         model = run.model
         correct, reason, scored = _score(run, expected[q.id], db, q.ordered)
         result = QuestionResult(

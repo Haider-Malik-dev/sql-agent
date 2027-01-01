@@ -64,6 +64,30 @@ def test_other_databases_are_not_taken_for_the_sample_shop(
         assert word not in request["system"]
 
 
+def test_ctrl_c_during_a_question_does_not_end_the_chat(
+    monkeypatch: pytest.MonkeyPatch, db_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # It used to close the chat with a traceback, and the earlier questions were gone.
+    fake = use_fake_llm(
+        monkeypatch,
+        [
+            text_turn("One."),
+            tool_turn(("list_tables", {})),
+            KeyboardInterrupt(),
+            text_turn("It is /a/b."),
+        ],
+    )
+    questions = iter(["How many files?", "Show every one", "Which is it?", ""])
+    monkeypatch.setattr(cli.console, "input", lambda *args: next(questions))
+
+    assert cli.main(["--db", str(db_path), "chat"]) == 0
+
+    assert "Stopped with Ctrl+C" in capsys.readouterr().out
+    # The stopped question is out of the history, and the one before it is still there.
+    asked = [m["content"] for m in fake.calls[-1]["messages"] if m["role"] == "user"]
+    assert asked == ["How many files?", "Which is it?"]
+
+
 @pytest.mark.parametrize("flags", [[], ["--json"]])
 def test_redirected_output_is_utf8(
     monkeypatch: pytest.MonkeyPatch, db_path: Path, flags: list[str]

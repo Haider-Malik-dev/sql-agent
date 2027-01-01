@@ -73,6 +73,10 @@ class SQLAgent:
         except LLMError as e:
             result.status = "error"
             result.error = str(e)
+        except KeyboardInterrupt:
+            # The steps so far have been paid for, so they are still reported and logged.
+            result.status = "cancelled"
+            result.error = "Stopped with Ctrl+C before there was an answer."
 
         if result.status != "answered":
             # An unfinished run can end on a tool_use with no matching tool_result, which the

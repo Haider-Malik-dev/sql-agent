@@ -240,6 +240,12 @@ def test_api_failure_on_the_first_call_stops_the_eval(db: Database, score_db: Da
     assert len(fake.calls) == 1  # the other 19 questions were never sent
 
 
+def test_ctrl_c_stops_the_eval_and_not_just_one_question(db: Database, score_db: Database) -> None:
+    fake = FakeAnthropic([KeyboardInterrupt()])
+    with pytest.raises(EvalAborted, match=r"Ctrl\+C, after 0 questions"):
+        run_eval(QUESTIONS, agent_factory(fake, db), score_db)
+
+
 def test_broken_reference_sql_fails_before_any_model_call(db: Database, score_db: Database) -> None:
     broken = EvalQuestion(id="bad", question="?", sql="SELECT nope FROM orders")
     fake = FakeAnthropic([])
