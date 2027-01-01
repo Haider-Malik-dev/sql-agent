@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
-import time
+import threading
 from collections.abc import Iterable
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,9 @@ from sqlagent.masking import ColumnMask
 # Largest string or blob SQLite will build or return. Stops zeroblob(1e9) and friends from
 # allocating gigabytes in a single step, which the timeout can't interrupt.
 MAX_VALUE_BYTES = 1_000_000
+# LIKE compares the pattern at every position of the text, in one step that the timeout can't
+# interrupt either. SQLite's own limit of 50,000 lets a single comparison run for minutes.
+MAX_LIKE_PATTERN_BYTES = 1_000
 
 # What model-written SQL may do once SQLite has compiled it: read tables and call functions.
 _ALLOWED_ACTIONS = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_RECURSIVE})
@@ -114,6 +118,7 @@ class Database:
         # attached-database slot, so allowing zero turns them off at the connection.
         self._conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
+        self._conn.setlimit(sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH, MAX_LIKE_PATTERN_BYTES)
         self._conn.text_factory = _decode
         self.blocked = self.mask_for(blocked_columns)
 
@@ -260,9 +265,9 @@ class Database:
 
     def _execute_untrusted(self, sql: str) -> QueryResult:
         """Run SQL under the authorizer, timeout and row cap. Callers check it first."""
-        deadline = time.monotonic() + self.timeout_s
-        # SQLite calls this every N VM instructions; a non-zero return aborts the query.
-        self._conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
+        # SQLite sees the interrupt at the next row. A progress handler is only called every so
+        # many instructions, which is hundreds of rows, and each can take long to work out.
+        timer = threading.Timer(self.timeout_s, self._conn.interrupt)
         refused: list[str] = []
         views = self.list_views() if self.blocked.rules else []
 
@@ -279,9 +284,12 @@ class Database:
 
         # Only for this query: describe_table's own pragma_table_info calls need PRAGMA.
         self._conn.set_authorizer(authorize)
+        timer.start()
         try:
-            cursor = self._conn.execute(sql)
-            rows = cursor.fetchmany(self.max_rows + 1)
+            with closing(self._conn.cursor()) as cursor:
+                cursor.execute(sql)
+                rows = cursor.fetchmany(self.max_rows + 1)
+                columns = [d[0] for d in cursor.description or []]
         except sqlite3.DatabaseError as e:
             if refused:
                 raise DatabaseError(
@@ -303,8 +311,9 @@ class Database:
         except sqlite3.Error as e:  # raised by the module itself, not by SQLite
             raise DatabaseError(str(e)) from e
         finally:
+            # Wait for the timer too, so that it can't interrupt the next query instead.
+            timer.cancel()
+            timer.join()
             self._conn.set_authorizer(None)
-            self._conn.set_progress_handler(None, 0)
 
-        columns = [d[0] for d in cursor.description or []]
         return QueryResult(columns, rows[: self.max_rows], truncated=len(rows) > self.max_rows)

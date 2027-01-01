@@ -188,6 +188,35 @@ def test_runaway_query_is_cancelled(seeded_db: Path) -> None:
         assert db.run_query("SELECT 1").rows == [(1,)]
 
 
+def test_a_query_with_few_slow_rows_is_cancelled_in_time(seeded_db: Path) -> None:
+    # The clock used to be read every 10,000 instructions. These 300 rows need fewer than that,
+    # so the query ran for 46 seconds under a 5 second timeout.
+    slow_rows = (
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 300) "
+        "SELECT count(*) FROM n WHERE printf('%.*c', 100000 + x, 'a') "
+        "LIKE ('%' || printf('%.*c', 400, 'a') || 'b')"
+    )
+    with Database(seeded_db, timeout_s=0.3) as db:
+        start = time.monotonic()
+        with pytest.raises(QueryTimeoutError):
+            db.run_query(slow_rows)
+        assert time.monotonic() - start < 5
+        # The connection is still usable afterwards.
+        assert db.run_query("SELECT 1").rows == [(1,)]
+
+
+def test_a_single_comparison_cannot_outlast_the_timeout(db: Database) -> None:
+    # Nothing can stop SQLite inside one LIKE. With a pattern of 10,000 characters and a text of
+    # 400,000 it took 15 to 22 seconds, and both could be longer.
+    for operator, wildcard in (("LIKE", "%"), ("GLOB", "*")):
+        with pytest.raises(DatabaseError, match="pattern too complex"):
+            db.run_query(
+                f"SELECT printf('%.*c', 400000, 'a') {operator} "
+                f"('{wildcard}' || printf('%.*c', 10000, 'a') || 'b')"
+            )
+    assert db.run_query("SELECT 'refund policy' LIKE '%policy'").rows == [(1,)]
+
+
 def test_sql_errors_become_database_errors(db: Database) -> None:
     with pytest.raises(DatabaseError, match="no such column"):
         db.run_query("SELECT total FROM orders")

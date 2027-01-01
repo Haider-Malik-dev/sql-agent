@@ -256,7 +256,9 @@ The model writes the SQL, so every query is treated as untrusted:
    raw rows. If the first row is too long by itself, its long values are cut instead. No
    string or blob may exceed 1 MB, so `zeroblob(1000000000)` fails instead of allocating
    a gigabyte in one step that the timeout can't interrupt.
-5. **Timeout.** A SQLite progress handler aborts any query that runs past 5 seconds.
+5. **Timeout.** A query that runs past 5 seconds is interrupted at its next row. SQLite can't
+   stop in the middle of one, so a `LIKE` or `GLOB` pattern may have at most 1,000 characters:
+   with SQLite's own limit of 50,000, a single comparison can take minutes.
 6. **Step cap.** The loop stops after 12 model calls per question.
 
 What each kind of input runs into. Every row is a test in `tests/test_guard.py` or
@@ -278,6 +280,7 @@ bypassed.
 | Very long queries | a 50,000-value `IN (...)` list | guard (20,000-character limit) |
 | Huge values | `SELECT zeroblob(1000000000)` | 1 MB value limit |
 | Runaway queries | an unbounded recursive CTE | 5-second timeout |
+| A slow comparison | a 400,000-character text `LIKE` a 10,000-character pattern | 1,000-character pattern limit |
 | Large results | `SELECT * FROM order_items` | 200-row cap |
 | Long text | `SELECT body FROM articles` | 40,000-character cap |
 
@@ -372,12 +375,15 @@ pool, and each request gets its own connection and agent.
   another table, a notes field or a full-text index. Without `SQLAGENT_BLOCK_PII`, `run_sql`
   returns whatever the query selects.
 - **SQLite only.** Postgres support would mean a read-only role and `statement_timeout`
-  in place of `mode=ro`, the authorizer and the progress handler.
+  in place of `mode=ro`, the authorizer and the timer.
 - **Old text encodings are read, not searched.** Text that isn't UTF-8 is taken to be
   Windows-1252, the usual case for a database filled from an old Windows export. SQLite
   still compares the stored bytes, so `WHERE city = 'Málaga'` doesn't find such a row.
 - **Values over 1 MB can't be read.** The cap that stops a runaway `zeroblob` also applies
   to stored ones. On text that long even `length()` fails.
+- **The timeout works between rows, not inside one.** `instr()` and `replace()` on two values of
+  several hundred thousand characters can take tens of seconds, and nothing stops them before
+  the row is done.
 - **Chat history grows without bound.** Long `chat` sessions would need compaction or
   trimming of old tool results.
 - **No streaming.** The CLI shows tool calls as they happen but the final answer arrives
