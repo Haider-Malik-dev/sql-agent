@@ -387,6 +387,27 @@ def test_describe_table_still_returns_columns_when_a_sample_cannot_be_read(tmp_p
     assert "could not be read" in described["note"]
 
 
+def test_a_database_locked_by_another_program_is_a_tool_error(tmp_path: Path) -> None:
+    # A write by another program in the middle of a run used to end it with a traceback, and
+    # the tokens already spent on the question were lost with it.
+    path = make_db(tmp_path / "busy.db", "CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+    calls = [
+        ("list_tables", {}),
+        ("describe_table", {"table_name": "t"}),
+        ("run_sql", {"query": "SELECT x FROM t"}),
+    ]
+    with Database(path) as db, closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        db._conn.execute("PRAGMA busy_timeout = 0")
+        toolbox = ToolBox(db)
+        writer.execute("BEGIN EXCLUSIVE")
+        for name, tool_input in calls:
+            outcome = toolbox.run(name, tool_input)
+            assert outcome.is_error
+            assert "database is locked" in outcome.content
+        writer.execute("ROLLBACK")
+        assert not any(toolbox.run(name, tool_input).is_error for name, tool_input in calls)
+
+
 def test_sample_rows_can_be_turned_off(db: Database) -> None:
     box = ToolBox(db, sample_rows=0)
     outcome = box.run("describe_table", {"table_name": "customers"})

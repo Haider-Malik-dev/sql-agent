@@ -80,7 +80,7 @@ class TableInfo:
     foreign_keys: list[dict[str, str]]
     sample_columns: list[str]
     sample_rows: list[tuple[Any, ...]]
-    samples_unreadable: bool = False
+    samples_error: str | None = None
     is_view: bool = False
 
 
@@ -106,9 +106,9 @@ class Database:
         try:
             # Connecting doesn't read the file, so a file of some other kind fails here.
             self.list_tables()
-        except sqlite3.Error as e:
+        except DatabaseError as e:
             self.close()
-            raise DatabaseError(f"Could not open {path}: {e}") from e
+            raise DatabaseError(f"Could not open {path}: {e.__cause__}") from e
         # mode=ro doesn't cover ATTACH (which creates the file if it is missing) or
         # VACUUM INTO (which writes a full copy of the database anywhere). Both need an
         # attached-database slot, so allowing zero turns them off at the connection.
@@ -135,12 +135,23 @@ class Database:
     def _names(self, kind: str) -> list[str]:
         # SQLite keeps names that start with "sqlite_" for itself. In LIKE a bare _ stands for
         # any character, which would leave out a table called sqlitestats too.
-        rows = self._conn.execute(
+        rows = self._read_schema(
             "SELECT name FROM sqlite_master "
             "WHERE type = ? AND name NOT LIKE 'sqlite^_%' ESCAPE '^' ORDER BY name",
-            (kind,),
-        ).fetchall()
+            kind,
+        )
         return [r[0] for r in rows]
+
+    def _read_schema(self, sql: str, name: str) -> list[tuple[Any, ...]]:
+        """Run one of this module's own queries, which ask about the table or kind `name`.
+
+        Opening the file is no guarantee that they work: another program can lock it for a
+        write in the middle of a run.
+        """
+        try:
+            return self._conn.execute(sql, (name,)).fetchall()
+        except sqlite3.Error as e:
+            raise DatabaseError(f"Could not read the schema: {e}") from e
 
     def mask_for(self, rules: Iterable[str]) -> ColumnMask:
         """The rules, plus the generated columns that are worked out from a column they name.
@@ -165,10 +176,8 @@ class Database:
     def _column_sources(self, table: str) -> dict[str, set[str]]:
         """The columns each column is worked out from, in lower case: none unless it is generated."""
         try:
-            rows = self._conn.execute(
-                "SELECT name, hidden FROM pragma_table_xinfo(?)", (table,)
-            ).fetchall()
-        except sqlite3.OperationalError as e:
+            rows = self._read_schema("SELECT name, hidden FROM pragma_table_xinfo(?)", table)
+        except DatabaseError as e:
             if "no such module" in str(e):
                 return {}  # A virtual table whose extension is missing. No query can read it.
             raise
@@ -176,9 +185,9 @@ class Database:
         generated = {name.lower() for name, hidden in rows if hidden in (2, 3)}
         sources: dict[str, set[str]] = {name: set() for name in columns}
         if generated:
-            sql = self._conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
-            ).fetchone()[0]
+            ((sql,),) = self._read_schema(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", table
+            )
             found = generated_column_sources(sql)
             # An expression that can't be read could use any column.
             sources |= {name: found.get(name, columns) for name in generated}
@@ -196,25 +205,27 @@ class Database:
         # columns of full-text tables (hidden = 1), which SELECT * doesn't return.
         columns = [
             {"name": name, "type": col_type, "nullable": not notnull, "primary_key": bool(pk)}
-            for name, col_type, notnull, pk in self._conn.execute(
+            for name, col_type, notnull, pk in self._read_schema(
                 'SELECT name, type, "notnull", pk FROM pragma_table_xinfo(?) WHERE hidden <> 1',
-                (table,),
+                table,
             )
         ]
         foreign_keys = [
             {"column": src, "references": self._referenced(ref_table, ref_col, seq)}
-            for src, ref_table, ref_col, seq in self._conn.execute(
-                'SELECT "from", "table", "to", seq FROM pragma_foreign_key_list(?)', (table,)
-            ).fetchall()
+            for src, ref_table, ref_col, seq in self._read_schema(
+                'SELECT "from", "table", "to", seq FROM pragma_foreign_key_list(?)', table
+            )
         ]
         # Safe to interpolate: the name comes from sqlite_master.
         quoted = table.replace('"', '""')
         try:
             cursor = self._conn.execute(f'SELECT * FROM "{quoted}" LIMIT ?', (sample_rows,))
             samples = cursor.fetchall()
-        except sqlite3.Error:
-            # A value over the size limit. The columns are still enough to write a query with.
-            return TableInfo(table, columns, foreign_keys, [], [], samples_unreadable=True)
+        except sqlite3.Error as e:
+            # The columns are still enough to write a query with.
+            too_big = isinstance(e, sqlite3.DataError)
+            reason = "they hold a value over 1 MB" if too_big else str(e)
+            return TableInfo(table, columns, foreign_keys, [], [], samples_error=reason)
         sample_columns = [d[0] for d in cursor.description]
         return TableInfo(table, columns, foreign_keys, sample_columns, samples)
 
@@ -225,21 +236,19 @@ class Database:
         another name, so its rows can't be masked reliably.
         """
         try:
-            rows = self._conn.execute(
-                "SELECT name, type FROM pragma_table_info(?)", (view,)
-            ).fetchall()
-        except sqlite3.Error as e:
+            rows = self._read_schema("SELECT name, type FROM pragma_table_info(?)", view)
+        except DatabaseError as e:
             # A view can outlive a table it reads from.
-            raise DatabaseError(f"The view {view!r} can't be used: {e}") from e
+            raise DatabaseError(f"The view {view!r} can't be used: {e.__cause__}") from e
         columns = [{"name": name, "type": col_type} for name, col_type in rows]
         return TableInfo(view, columns, [], [], [], is_view=True)
 
     def _referenced(self, table: str, column: str | None, position: int) -> str:
         if column is None:
             # `REFERENCES customers` with no column means the primary key of customers.
-            key = self._conn.execute(
-                "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", (table,)
-            ).fetchall()
+            key = self._read_schema(
+                "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", table
+            )
             if position >= len(key):
                 return table
             column = key[position][0]

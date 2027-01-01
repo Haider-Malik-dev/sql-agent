@@ -172,9 +172,9 @@ class ToolBox:
             if masked:
                 # Tell the model the stars are deliberate, not what the data looks like.
                 payload["masked_columns"] = masked
-            if info.samples_unreadable:
+            if info.samples_error:
                 payload["note"] = (
-                    "The sample rows could not be read: they hold a value over 1 MB. "
+                    f"The sample rows could not be read: {info.samples_error}. "
                     "Select only the columns you need."
                 )
         blocked = [c["name"] for c in info.columns if self.db.blocked.applies(info.name, c["name"])]
