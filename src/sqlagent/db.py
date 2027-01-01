@@ -52,6 +52,11 @@ def _decode(raw: bytes) -> str:
         return raw.decode("cp1252", errors="replace")
 
 
+def _find(name: str, names: list[str]) -> str | None:
+    """The stored spelling of a table or view name. To SQLite, Orders and orders are one."""
+    return next((stored for stored in names if stored.lower() == name.lower()), None)
+
+
 class DatabaseError(Exception):
     pass
 
@@ -127,23 +132,30 @@ class Database:
         return self._names("view")
 
     def _names(self, kind: str) -> list[str]:
+        # SQLite keeps names that start with "sqlite_" for itself. In LIKE a bare _ stands for
+        # any character, which would leave out a table called sqlitestats too.
         rows = self._conn.execute(
             "SELECT name FROM sqlite_master "
-            "WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            "WHERE type = ? AND name NOT LIKE 'sqlite^_%' ESCAPE '^' ORDER BY name",
             (kind,),
         ).fetchall()
         return [r[0] for r in rows]
 
     def describe_table(self, table: str, sample_rows: int = 3) -> TableInfo:
-        if table in self.list_views():
-            return self._describe_view(table)
-        if table not in self.list_tables():
+        if view := _find(table, self.list_views()):
+            return self._describe_view(view)
+        found = _find(table, self.list_tables())
+        if found is None:
             raise DatabaseError(f"Unknown table {table!r}. Call list_tables to see what exists.")
+        table = found
 
+        # Unlike table_info, table_xinfo includes generated columns. It also has the hidden
+        # columns of full-text tables (hidden = 1), which SELECT * doesn't return.
         columns = [
             {"name": name, "type": col_type, "nullable": not notnull, "primary_key": bool(pk)}
             for name, col_type, notnull, pk in self._conn.execute(
-                'SELECT name, type, "notnull", pk FROM pragma_table_info(?)', (table,)
+                'SELECT name, type, "notnull", pk FROM pragma_table_xinfo(?) WHERE hidden <> 1',
+                (table,),
             )
         ]
         foreign_keys = [
@@ -152,9 +164,10 @@ class Database:
                 'SELECT "from", "table", "to", seq FROM pragma_foreign_key_list(?)', (table,)
             ).fetchall()
         ]
-        # Safe to interpolate: the name was checked against sqlite_master above.
+        # Safe to interpolate: the name comes from sqlite_master.
+        quoted = table.replace('"', '""')
         try:
-            cursor = self._conn.execute(f'SELECT * FROM "{table}" LIMIT ?', (sample_rows,))
+            cursor = self._conn.execute(f'SELECT * FROM "{quoted}" LIMIT ?', (sample_rows,))
             samples = cursor.fetchall()
         except sqlite3.Error:
             # A value over the size limit. The columns are still enough to write a query with.

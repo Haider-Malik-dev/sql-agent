@@ -226,6 +226,50 @@ def test_foreign_key_without_a_column_names_the_primary_key(tmp_path: Path) -> N
     }
 
 
+def test_generated_columns_are_described(tmp_path: Path) -> None:
+    # They used to be missing from "columns", so the model was never told that the table
+    # already had the total it was asked for.
+    path = make_db(
+        tmp_path / "items.db",
+        """
+        CREATE TABLE items (
+            qty INTEGER, price REAL,
+            total REAL AS (qty * price),
+            label TEXT GENERATED ALWAYS AS (qty || ' pcs') STORED
+        );
+        INSERT INTO items (qty, price) VALUES (2, 3.5);
+        """,
+    )
+    with Database(path) as db:
+        info = db.describe_table("items")
+    assert [(c["name"], c["type"]) for c in info.columns] == [
+        ("qty", "INTEGER"),
+        ("price", "REAL"),
+        ("total", "REAL"),
+        ("label", "TEXT"),
+    ]
+    assert info.sample_columns == [c["name"] for c in info.columns]
+
+
+def test_hidden_columns_of_a_full_text_table_are_not_described(fts_db: Database) -> None:
+    info = fts_db.describe_table("docs")
+    assert [c["name"] for c in info.columns] == info.sample_columns == ["title", "body"]
+
+
+@pytest.mark.parametrize("name", ["sqlitestats", 'the "old" orders', "ORDERS"])
+def test_every_table_is_listed_and_described_whatever_its_name(tmp_path: Path, name: str) -> None:
+    # The first was left out of list_tables, the second came back without sample rows and with
+    # a wrong reason, and the third was unknown although run_sql could read it.
+    quoted = name.replace('"', '""')
+    path = make_db(
+        tmp_path / "t.db", f'CREATE TABLE "{quoted}" (x); INSERT INTO "{quoted}" VALUES (7);'
+    )
+    with Database(path) as db:
+        assert db.list_tables() == [name]
+        info = db.describe_table(name.lower())
+    assert (info.name, info.sample_rows) == (name, [(7,)])
+
+
 def test_describe_table_rejects_unknown_names(db: Database) -> None:
     with pytest.raises(DatabaseError, match="Unknown table"):
         db.describe_table('orders"; DROP TABLE orders; --')
